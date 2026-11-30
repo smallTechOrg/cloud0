@@ -194,3 +194,35 @@ func TestNotConfigured(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 }
+
+// GitHub merges asynchronously: right after a merge the PR can still be
+// listed as open. The tracker must not merge it a second time.
+func TestTrackerDoesNotMergeTwiceWhileGitHubIsMerging(t *testing.T) {
+	gh := newFakeGH()
+	tr := trNew(gh, true)
+	ctx := context.Background()
+	pr := openPR(t, gh, "cloud0/e-1")
+	gh.checks[pr.HeadSHA] = []github.CheckRun{{Name: "terraform", Status: "completed", Conclusion: "success"}}
+	pr.Mergeable = yes()
+	gh.comments[pr.Number] = []github.Comment{bot(planComment("Plan: 1 to add, 0 to change, 0 to destroy.", "  # google_monitoring_alert_policy.cloud0_x will be created"))}
+
+	if err := tr.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate GitHub still listing the PR as open after the merge call.
+	gh.mu.Lock()
+	pr.State, pr.Merged = "open", false
+	gh.mu.Unlock()
+	if err := tr.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(gh.merged) != 1 {
+		t.Fatalf("merged %d times, want exactly once", len(gh.merged))
+	}
+	res, _ := tr.Changes(ctx)
+	for _, v := range res.Open {
+		if v.Number == pr.Number && v.Status != alerting.ChangeMerged {
+			t.Fatalf("status while GitHub is merging = %q, want merged", v.Status)
+		}
+	}
+}
