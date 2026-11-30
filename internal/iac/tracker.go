@@ -37,6 +37,10 @@ type Tracker struct {
 	have   bool
 	final  map[int]alerting.ChangeView // merged PRs whose apply finished, or closed ones
 	kick   chan struct{}
+	// merging: PRs this process asked GitHub to merge. GitHub merges
+	// asynchronously, so the next sync can still list one as open; it must
+	// not be merged again (GitHub answers 405 "Merge already in progress").
+	merging map[int]time.Time
 }
 
 // NewTracker returns a tracker; call Run in a goroutine.
@@ -269,10 +273,29 @@ func (t *Tracker) evaluate(ctx context.Context, pr github.PullRequest) alerting.
 		v.Status, v.Reason = alerting.ChangeMergeBlocked, "it conflicts with "+t.cfg.Base+" (another change touched the same file): close it and apply again"
 		return v
 	}
+	t.mu.Lock()
+	asked, pending := t.merging[pr.Number]
+	t.mu.Unlock()
+	if pending && t.cfg.Now().Sub(asked) < 10*time.Minute {
+		now := t.cfg.Now().UTC()
+		v.Status, v.Reason, v.MergedAt, v.UpdatedAt = alerting.ChangeMerged, "", &asked, now
+		return v
+	}
 	if _, err := t.gh.MergePR(ctx, pr.Number, pr.HeadSHA, "squash", pr.Title+" (#"+fmt.Sprint(pr.Number)+")"); err != nil {
+		if strings.Contains(err.Error(), "Merge already in progress") {
+			now := t.cfg.Now().UTC()
+			v.Status, v.Reason, v.UpdatedAt = alerting.ChangeMerged, "", now
+			return v
+		}
 		v.Status, v.Reason = alerting.ChangeMergeBlocked, "GitHub refused the merge: "+err.Error()
 		return v
 	}
+	t.mu.Lock()
+	if t.merging == nil {
+		t.merging = map[int]time.Time{}
+	}
+	t.merging[pr.Number] = t.cfg.Now().UTC()
+	t.mu.Unlock()
 	if err := t.gh.DeleteBranch(ctx, pr.HeadRef); err != nil {
 		t.cfg.Logger.Warn("iac.delete_branch", slog.Int("pr", pr.Number), slog.String("error", err.Error()))
 	}
