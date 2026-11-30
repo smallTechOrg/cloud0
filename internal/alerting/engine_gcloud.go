@@ -1,9 +1,7 @@
 package alerting
 
 import (
-	"encoding/json"
 	"fmt"
-	"sort"
 	"strings"
 )
 
@@ -21,7 +19,8 @@ func engLastSeg(name string) string {
 	return name
 }
 
-// gcloud renders the equivalent CLI text of the planned write. Secrets are never included.
+// gcloud renders the equivalent CLI text of the change, for reference only:
+// cloud0 itself proposes the change on the infra repo. Secrets are never included.
 func (e *engine) gcloud(p *engPending) string {
 	switch p.kind {
 	case TargetPolicy:
@@ -98,42 +97,6 @@ func (e *engine) gcloud(p *engPending) string {
 			sb.WriteString(" --disable-default-iam-recipients")
 		}
 		return sb.String()
-	case TargetSnooze:
-		switch p.action {
-		case ActionCreate:
-			var v struct {
-				Interval struct{ StartTime, EndTime string } `json:"interval"`
-			}
-			_ = json.Unmarshal(p.desired, &v)
-			return fmt.Sprintf("gcloud monitoring snoozes create --project=%s --display-name=%s --criteria-policies=%s --start-time=%s --end-time=%s",
-				engShq(p.snooze.Project), engShq(p.snooze.DisplayName), engShq(strings.Join(p.snooze.PolicyNames, ",")), v.Interval.StartTime, v.Interval.EndTime)
-		case ActionEnd:
-			var v struct {
-				Interval struct{ EndTime string } `json:"interval"`
-			}
-			_ = json.Unmarshal(p.desired, &v)
-			return fmt.Sprintf("gcloud monitoring snoozes update %s --end-time=%s", engShq(p.target), v.Interval.EndTime)
-		}
-	case TargetChannel:
-		switch p.action {
-		case ActionCreate:
-			d := p.channel
-			var labels []string
-			for k, v := range d.Labels {
-				labels = append(labels, k+"="+v)
-			}
-			sort.Strings(labels)
-			s := fmt.Sprintf("gcloud beta monitoring channels create --project=%s --display-name=%s --type=%s", engShq(d.Project), engShq(d.DisplayName), engShq(d.Type))
-			if len(labels) > 0 {
-				s += " --channel-labels=" + engShq(strings.Join(labels, ","))
-			}
-			if len(d.SensitiveLabels) > 0 {
-				s += "  # sensitive labels omitted: supply them in the console or via the API"
-			}
-			return s
-		case ActionDelete:
-			return fmt.Sprintf("gcloud beta monitoring channels delete %s", engShq(p.target))
-		}
 	}
 	return ""
 }

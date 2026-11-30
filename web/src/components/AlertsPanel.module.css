@@ -441,3 +441,49 @@
     background-position: -200% 0;
   }
 }
+
+/* ---- Changes (cloud0 pull requests on the infra repo) ---- */
+.changeList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.changeItem {
+  border: 1px solid var(--border, #e5e7eb);
+  border-radius: 8px;
+  padding: 0.5rem 0.75rem;
+  display: grid;
+  gap: 0.2rem;
+  overflow-wrap: anywhere;
+}
+
+.change_ok {
+  background: #dcfce7;
+  color: #14532d;
+  border-color: #86efac;
+}
+
+.change_warn {
+  background: #fef3c7;
+  color: #78350f;
+  border-color: #fcd34d;
+}
+
+.change_bad {
+  background: #fee2e2;
+  color: #7f1d1d;
+  border-color: #fca5a5;
+}
+
+.change_neutral {
+  background: #e5e7eb;
+  color: #374151;
+}
+
+.resources {
+  font-size: 0.78rem;
+  color: var(--muted);
+}

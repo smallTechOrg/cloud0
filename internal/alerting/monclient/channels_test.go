@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -161,13 +160,11 @@ func TestRealListChannelsAndDescriptors(t *testing.T) {
 
 func TestRealChannelWriteLifecycle(t *testing.T) {
 	projects := firstProject(t)
-	if strings.TrimSpace(os.Getenv(EnvAlertsCredentials)) == "" {
-		t.Skip("CLOUD0_ALERTS_CREDENTIALS not set — real channel write tests need the cloud0-alerts key")
-	}
+	creds := testWriterCreds(t)
 	project := projects[0]
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	c, err := NewChannels(ctx, CredsFromEnv())
+	c, err := NewChannels(ctx, creds)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,16 +1,16 @@
 // Package monclient implements the Cloud Monitoring side of the Alerts feature
 // (alert policies and notification channels) over the official gRPC clients.
 //
-// Reads use the Reader options (cloud0-reader or ADC); every write uses the
-// Writer options (cloud0-alerts). A nil Writer means alerts credentials are not
-// configured and every write method returns alerting.ErrNotConfigured.
+// Reads use the Reader options (cloud0-reader or ADC). cloud0 never writes
+// alerting config to GCP (changes are pull requests on the infra repo), so the
+// server never sets Writer and every write method returns
+// alerting.ErrNotConfigured; only the opt-in real-GCP tests set it.
 package monclient
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/smallTechOrg/cloud0/internal/alerting"
@@ -19,24 +19,10 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// Creds carries the client options of the two service accounts.
+// Creds carries the client options of the reader and (tests only) a writer.
 type Creds struct {
 	Reader []option.ClientOption // nil = Application Default Credentials
-	Writer []option.ClientOption // nil = alerts credentials not configured
-}
-
-// EnvAlertsCredentials is the env var holding the cloud0-alerts key path.
-const EnvAlertsCredentials = "CLOUD0_ALERTS_CREDENTIALS"
-
-// CredsFromEnv builds Creds: Reader is left to ADC, Writer comes from the key
-// file named by CLOUD0_ALERTS_CREDENTIALS (nil when unset). The path is never
-// logged.
-func CredsFromEnv() Creds {
-	var c Creds
-	if p := strings.TrimSpace(os.Getenv(EnvAlertsCredentials)); p != "" {
-		c.Writer = []option.ClientOption{option.WithCredentialsFile(p)}
-	}
-	return c
+	Writer []option.ClientOption // nil = writes disabled (always, in the server)
 }
 
 // Roles named in permission_denied messages.

@@ -28,12 +28,35 @@ const (
 	DefaultE2EPort             = 8097
 	DefaultCurrency            = "INR"
 	DefaultLLMModel            = "anthropic/claude-sonnet-4-6"
+	DefaultIaCBranch           = "main"
+	DefaultIaCDir              = "gcp/{project}"
+)
+
+// Environment variables of the infrastructure-as-code write path: alerting
+// changes are proposed as pull requests on a Terraform repository through a
+// GitHub App. All optional; without the GitHub ones alerting is read-only.
+const (
+	EnvIaCRepo              = "CLOUD0_IAC_REPO"
+	EnvIaCBranch            = "CLOUD0_IAC_BRANCH"
+	EnvIaCDir               = "CLOUD0_IAC_DIR"
+	EnvIaCAutomerge         = "CLOUD0_IAC_AUTOMERGE"
+	EnvGitHubAppID          = "CLOUD0_GITHUB_APP_ID"
+	EnvGitHubInstallationID = "CLOUD0_GITHUB_APP_INSTALLATION_ID"
+	EnvGitHubAppKeyFile     = "CLOUD0_GITHUB_APP_KEY_FILE"
+	EnvJobsAudience         = "CLOUD0_JOBS_AUDIENCE"
+	EnvJobsInvokers         = "CLOUD0_JOBS_INVOKERS"
 )
 
 // TablePattern is the shape a fully-qualified BigQuery table id must have.
 var TablePattern = regexp.MustCompile(`^[A-Za-z0-9-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+$`)
 
 var currencyPattern = regexp.MustCompile(`^[A-Z]{3}$`)
+
+// repoPattern is a GitHub "owner/repo".
+var repoPattern = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$`)
+
+// branchPattern is a conservative git branch name.
+var branchPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$`)
 
 // Config is the validated runtime configuration.
 type Config struct {
@@ -82,6 +105,25 @@ type Config struct {
 	// with no username. Unset = no login, for local use. A secret: never
 	// printed; Redacted() reports only set/unset.
 	Password string
+
+	// IaC write path (spec/api.md → Alerts additions → Writes go through the
+	// infra repo). IaCRepo is "owner/repo"; IaCBranch the base branch the
+	// infra CI applies from; IaCDir the path template of a project's Terraform
+	// root ("{project}" is replaced by the project id). The GitHub App key file
+	// is a secret location: never printed; Redacted() reports only set/unset.
+	IaCRepo              string
+	IaCBranch            string
+	IaCDir               string
+	IaCAutomerge         bool
+	GitHubAppID          int64
+	GitHubInstallationID int64
+	GitHubAppKeyFile     string
+
+	// JobsAudience (CLOUD0_JOBS_AUDIENCE) is the audience Google OIDC ID tokens
+	// must carry to call /api/v1/jobs/*; JobsInvokers (CLOUD0_JOBS_INVOKERS)
+	// are the service-account emails allowed to. Both empty = jobs disabled.
+	JobsAudience string
+	JobsInvokers []string
 
 	// Test-only knobs, read here so every variable has one home.
 	SmokeWeek isoweek.Week
@@ -208,6 +250,17 @@ func Load(getenv func(string) string) (Config, error) {
 		cfg.LLMModel = DefaultLLMModel
 	}
 
+	errs = append(errs, loadIaC(get, &cfg)...)
+
+	cfg.JobsAudience = get(EnvJobsAudience)
+	cfg.JobsInvokers = splitList(get(EnvJobsInvokers))
+	for _, e := range cfg.JobsInvokers {
+		if !strings.Contains(e, "@") || strings.ContainsAny(e, " \t") {
+			errs = append(errs, &ValidationError{EnvJobsInvokers, fmt.Sprintf("must be a comma-separated list of service-account emails, got %q", e)})
+			break
+		}
+	}
+
 	cfg.SmokeWeek, err = loadWeek(get, "CLOUD0_SMOKE_WEEK", DefaultSmokeWeek)
 	if err != nil {
 		errs = append(errs, err)
@@ -245,7 +298,19 @@ func (c Config) Redacted() map[string]any {
 	if c.DatabaseURL != "" {
 		databaseURL = "set"
 	}
+	appKey := "unset"
+	if c.GitHubAppKeyFile != "" {
+		appKey = "set"
+	}
 	return map[string]any{
+		"iac_repo":              c.IaCRepo,
+		"iac_branch":            c.IaCBranch,
+		"iac_dir":               c.IaCDir,
+		"iac_automerge":         c.IaCAutomerge,
+		"iac_writes":            c.IaCConfigured(),
+		"github_app_key_file":   appKey,
+		"jobs_audience_set":     c.JobsAudience != "",
+		"jobs_invokers":         len(c.JobsInvokers),
 		"openrouter_api_key":    orKey,
 		"password":              password,
 		"llm_model":             c.LLMModel,
@@ -274,6 +339,94 @@ func layoutMode(columns string) string {
 	}
 	return columns
 }
+
+// loadIaC reads the IaC/GitHub App variables. Values that are set must be
+// well-formed; a partial set is not an error (writes stay disabled and
+// IaCMissing names what is left to set).
+func loadIaC(get func(string) string, cfg *Config) []error {
+	var errs []error
+	cfg.IaCRepo = get(EnvIaCRepo)
+	if cfg.IaCRepo != "" && !repoPattern.MatchString(cfg.IaCRepo) {
+		errs = append(errs, &ValidationError{EnvIaCRepo, fmt.Sprintf("must be a GitHub repository as owner/repo, got %q", cfg.IaCRepo)})
+	}
+	cfg.IaCBranch = get(EnvIaCBranch)
+	if cfg.IaCBranch == "" {
+		cfg.IaCBranch = DefaultIaCBranch
+	}
+	if !branchPattern.MatchString(cfg.IaCBranch) || strings.Contains(cfg.IaCBranch, "..") {
+		errs = append(errs, &ValidationError{EnvIaCBranch, fmt.Sprintf("must be a branch name like main, got %q", cfg.IaCBranch)})
+	}
+	cfg.IaCDir = strings.Trim(get(EnvIaCDir), "/")
+	if cfg.IaCDir == "" {
+		cfg.IaCDir = DefaultIaCDir
+	}
+	if strings.Contains(cfg.IaCDir, "..") || strings.ContainsAny(cfg.IaCDir, "\\ \t") {
+		errs = append(errs, &ValidationError{EnvIaCDir, fmt.Sprintf("must be a relative path inside the repository like gcp/{project}, got %q", cfg.IaCDir)})
+	}
+	cfg.IaCAutomerge = true
+	if raw := get(EnvIaCAutomerge); raw != "" {
+		b, err := strconv.ParseBool(raw)
+		if err != nil {
+			errs = append(errs, &ValidationError{EnvIaCAutomerge, fmt.Sprintf("must be true or false, got %q", raw)})
+		}
+		cfg.IaCAutomerge = b
+	}
+	var err error
+	if cfg.GitHubAppID, err = loadID(get, EnvGitHubAppID); err != nil {
+		errs = append(errs, err)
+	}
+	if cfg.GitHubInstallationID, err = loadID(get, EnvGitHubInstallationID); err != nil {
+		errs = append(errs, err)
+	}
+	cfg.GitHubAppKeyFile = get(EnvGitHubAppKeyFile)
+	return errs
+}
+
+func loadID(get func(string) string, name string) (int64, error) {
+	raw := get(name)
+	if raw == "" {
+		return 0, nil
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n < 1 {
+		return 0, &ValidationError{name, fmt.Sprintf("must be a positive integer, got %q", raw)}
+	}
+	return n, nil
+}
+
+// IaCMissing lists the variables still needed before cloud0 can open pull
+// requests on the infra repository (empty = writes are configured).
+func (c Config) IaCMissing() []string {
+	var out []string
+	if c.IaCRepo == "" {
+		out = append(out, EnvIaCRepo)
+	}
+	if c.GitHubAppID == 0 {
+		out = append(out, EnvGitHubAppID)
+	}
+	if c.GitHubInstallationID == 0 {
+		out = append(out, EnvGitHubInstallationID)
+	}
+	if c.GitHubAppKeyFile == "" {
+		out = append(out, EnvGitHubAppKeyFile)
+	}
+	return out
+}
+
+// IaCConfigured reports whether every IaC/GitHub App variable is set.
+func (c Config) IaCConfigured() bool { return len(c.IaCMissing()) == 0 }
+
+// IaCProjectDir is the Terraform root of project inside the infra repository.
+func (c Config) IaCProjectDir(project string) string {
+	dir := c.IaCDir
+	if dir == "" {
+		dir = DefaultIaCDir
+	}
+	return strings.ReplaceAll(dir, "{project}", project)
+}
+
+// JobsConfigured reports whether /api/v1/jobs/* can authenticate callers.
+func (c Config) JobsConfigured() bool { return c.JobsAudience != "" && len(c.JobsInvokers) > 0 }
 
 // IsPostgresURL reports whether s is a Postgres connection URL (what
 // CLOUD0_DATABASE_URL holds) rather than a SQLite file path.

@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -252,6 +253,78 @@ func TestLoad_PasswordIsOptionalAndNeverPrinted(t *testing.T) {
 	for k, v := range r {
 		if s, ok := v.(string); ok && strings.Contains(s, "placeholder-password") {
 			t.Errorf("redacted view leaks the password under %q", k)
+		}
+	}
+}
+
+func TestLoad_IaCDefaultsAndMissing(t *testing.T) {
+	cfg, err := Load(env(minimal()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.IaCBranch != "main" || cfg.IaCDir != "gcp/{project}" || !cfg.IaCAutomerge || cfg.IaCConfigured() || cfg.JobsConfigured() {
+		t.Fatalf("defaults: %+v", cfg)
+	}
+	if got := strings.Join(cfg.IaCMissing(), ","); got != "CLOUD0_IAC_REPO,CLOUD0_GITHUB_APP_ID,CLOUD0_GITHUB_APP_INSTALLATION_ID,CLOUD0_GITHUB_APP_KEY_FILE" {
+		t.Fatalf("missing = %s", got)
+	}
+	if cfg.IaCProjectDir("proj-a") != "gcp/proj-a" {
+		t.Fatalf("dir = %s", cfg.IaCProjectDir("proj-a"))
+	}
+	if r := cfg.Redacted(); r["iac_writes"] != false || r["github_app_key_file"] != "unset" {
+		t.Fatalf("redacted: %v", r)
+	}
+}
+
+func TestLoad_IaCFullAndPartial(t *testing.T) {
+	m := minimal()
+	m["CLOUD0_IAC_REPO"] = "acme/infra"
+	m["CLOUD0_IAC_BRANCH"] = "release/prod"
+	m["CLOUD0_IAC_DIR"] = "/terraform/{project}/"
+	m["CLOUD0_IAC_AUTOMERGE"] = "false"
+	m["CLOUD0_GITHUB_APP_ID"] = "123"
+	m["CLOUD0_GITHUB_APP_INSTALLATION_ID"] = "456"
+	m["CLOUD0_GITHUB_APP_KEY_FILE"] = "/secrets/github/key.pem"
+	m["CLOUD0_JOBS_AUDIENCE"] = "https://cloud0.example.com/api/jobs/spend-check"
+	m["CLOUD0_JOBS_INVOKERS"] = "scheduler@p.iam.gserviceaccount.com, other@p.iam.gserviceaccount.com"
+	cfg, err := Load(env(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.IaCConfigured() || cfg.IaCAutomerge || cfg.GitHubAppID != 123 || cfg.GitHubInstallationID != 456 || cfg.IaCBranch != "release/prod" ||
+		cfg.IaCProjectDir("p1") != "terraform/p1" || !cfg.JobsConfigured() || len(cfg.JobsInvokers) != 2 {
+		t.Fatalf("cfg: %+v", cfg)
+	}
+	r := cfg.Redacted()
+	if r["github_app_key_file"] != "set" || strings.Contains(fmt.Sprint(r), "/secrets/github/key.pem") {
+		t.Fatalf("key file path must not be printed: %v", r)
+	}
+	delete(m, "CLOUD0_GITHUB_APP_KEY_FILE")
+	cfg, err = Load(env(m))
+	if err != nil {
+		t.Fatalf("a partial set is not an error: %v", err)
+	}
+	if cfg.IaCConfigured() || strings.Join(cfg.IaCMissing(), ",") != "CLOUD0_GITHUB_APP_KEY_FILE" {
+		t.Fatalf("missing = %v", cfg.IaCMissing())
+	}
+}
+
+func TestLoad_IaCValidation(t *testing.T) {
+	for k, v := range map[string]string{
+		"CLOUD0_IAC_REPO":                   "not a repo",
+		"CLOUD0_IAC_BRANCH":                 "../main",
+		"CLOUD0_IAC_DIR":                    "gcp/../etc",
+		"CLOUD0_IAC_AUTOMERGE":              "sometimes",
+		"CLOUD0_GITHUB_APP_ID":              "abc",
+		"CLOUD0_GITHUB_APP_INSTALLATION_ID": "-1",
+		"CLOUD0_JOBS_INVOKERS":              "not-an-email",
+	} {
+		m := minimal()
+		m[k] = v
+		_, err := Load(env(m))
+		var ve *ValidationError
+		if !errors.As(err, &ve) || !strings.Contains(err.Error(), k) {
+			t.Errorf("%s=%q: err = %v", k, v, err)
 		}
 	}
 }

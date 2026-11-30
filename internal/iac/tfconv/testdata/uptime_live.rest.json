@@ -1,0 +1,17 @@
+{
+  "name": "projects/proj-a/uptimeCheckConfigs/api-health-abc",
+  "uptimeCheckId": "api-health-abc",
+  "displayName": "api health",
+  "monitoredResource": {"type": "uptime_url", "labels": {"host": "api.example.com", "project_id": "proj-a"}},
+  "httpCheck": {
+    "requestMethod": "GET", "useSsl": true, "validateSsl": true, "path": "/health", "port": 443,
+    "acceptedResponseStatusCodes": [{"statusClass": "STATUS_CLASS_2XX"}],
+    "headers": {"X-Probe": "cloud0"}
+  },
+  "period": "300s",
+  "timeout": "10s",
+  "checkerType": "STATIC_IP_CHECKERS",
+  "selectedRegions": ["USA", "EUROPE"],
+  "isInternal": false,
+  "userLabels": {"managed-by": "cloud0"}
+}

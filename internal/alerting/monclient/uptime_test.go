@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"google.golang.org/api/option"
 	"google.golang.org/genproto/googleapis/api/monitoredres"
 	"google.golang.org/protobuf/types/known/durationpb"
 
@@ -150,17 +149,8 @@ func usProjects(t *testing.T) []string {
 	return out
 }
 
-// usWriterCreds returns creds whose reader and writer both use the alerts key.
-func usWriterCreds(t *testing.T) Creds {
-	t.Helper()
-	testenv.LoadDotEnv(t)
-	p := strings.TrimSpace(os.Getenv(EnvAlertsCredentials))
-	if p == "" {
-		t.Skip("CLOUD0_ALERTS_CREDENTIALS not set — real GCP write tests need the cloud0-alerts key")
-	}
-	o := []option.ClientOption{option.WithCredentialsFile(p)}
-	return Creds{Reader: o, Writer: o}
-}
+// usWriterCreds returns creds whose reader and writer both use the opt-in test key.
+func usWriterCreds(t *testing.T) Creds { return testWriterCreds(t) }
 
 func TestUptimeRealListReadOnly(t *testing.T) {
 	projects := usProjects(t)

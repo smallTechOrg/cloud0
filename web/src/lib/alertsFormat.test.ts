@@ -1,7 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  adoptCandidates,
-  buildChannelDraft,
   buildTemplateParams,
   channelWarningLines,
   classifyAlertError,
@@ -12,18 +10,20 @@ import {
   initialTemplateForm,
   installedPolicies,
   paramsSummary,
-  parseRawPolicy,
   parseUnifiedDiff,
   routingEqual,
   skippedLabel,
-  slackGuidance,
   templateGroup,
   toggleName,
   uptimeInstanceDefaults,
   validateRouting,
+  writesText,
+  CHANGE_STATUS_LABEL,
+  IAC_ENV_VARS,
+  NOT_CONFIGURED_TEXT,
   verificationLabel,
 } from './alertsFormat';
-import { channelsFixture, policiesFixture, routingFixture, templatesFixture } from './fixtures3';
+import { alertsStatusFixture, channelsFixture, policiesFixture, routingFixture, templatesFixture } from './fixtures3';
 import type { AlertTemplate, PolicyView } from './types';
 
 const cpu = templatesFixture.templates[0]!;
@@ -32,6 +32,7 @@ describe('classifyAlertError', () => {
   it('maps API codes to drawer classes', () => {
     expect(classifyAlertError('preview_stale')).toBe('stale');
     expect(classifyAlertError('alerts_not_configured')).toBe('not_configured');
+    expect(classifyAlertError('read_only')).toBe('read_only');
     expect(classifyAlertError('permission_denied')).toBe('permission');
     expect(classifyAlertError('invalid_params')).toBe('invalid');
     expect(classifyAlertError('upstream_error')).toBe('other');
@@ -121,21 +122,6 @@ describe('policies', () => {
     expect(filterPolicies(all, 'unmanaged')).toHaveLength(policiesFixture.policies.length);
     expect(filterPolicies(all, 'all')).toHaveLength(all.length);
   });
-  it('parses raw JSON objects only', () => {
-    expect(parseRawPolicy('{"a":1}')).toEqual({ ok: true, value: { a: 1 } });
-    expect(parseRawPolicy('[1]').ok).toBe(false);
-    expect(parseRawPolicy('{oops').ok).toBe(false);
-  });
-});
-
-describe('adoptCandidates', () => {
-  it('folds the two uptime shapes into one entry and ignores managed policies', () => {
-    const base = policiesFixture.policies[0]!;
-    const mk = (name: string, shape: PolicyView['adopt_shape'], managed = false): PolicyView => ({ ...base, name, adopt_shape: shape, managed });
-    const c = adoptCandidates([mk('a', 'uptime_backend_down'), mk('b', 'uptime_down_2h'), mk('c', 'zero_cpu_spike'), mk('d', 'high_memory_load', true)]);
-    expect(c.map((x) => x.info.shape)).toEqual(['zero_cpu_spike', 'uptime_backend_down']);
-    expect(c[1]!.policies).toHaveLength(2);
-  });
 });
 
 describe('channels and routing', () => {
@@ -155,17 +141,24 @@ describe('channels and routing', () => {
     expect(toggleName(['a'], 'b')).toEqual(['a', 'b']);
     expect(toggleName(['a', 'b'], 'a')).toEqual(['b']);
   });
-  it('gives Slack guidance only when it is not creatable', () => {
-    expect(slackGuidance(channelsFixture.descriptors)).toContain('console OAuth');
-    expect(slackGuidance([])).toBeNull();
+});
+
+describe('writes via infra-repo pull requests', () => {
+  it('names the repo and auto-merge when configured', () => {
+    expect(writesText(alertsStatusFixture)).toContain('pull request on acme/infra');
+    expect(writesText(alertsStatusFixture)).toContain('merges it itself');
+    expect(writesText({ ...alertsStatusFixture, writes: { ...alertsStatusFixture.writes!, automerge: false } })).toContain('Auto-merge is off');
   });
-  it('builds a channel draft separating sensitive labels', () => {
-    const webhook = { type: 'webhook_tokenauth', display_name: 'Webhook', creatable: true, hint: '', labels: [{ key: 'url', description: 'Webhook URL', required: true, sensitive: true }] };
-    expect(buildChannelDraft('proj-a', webhook, 'hook', { url: ' https://example.com/h ' })).toEqual({
-      ok: true,
-      value: { project: 'proj-a', type: 'webhook_tokenauth', display_name: 'hook', labels: {}, sensitive_labels: { url: 'https://example.com/h' } },
-    });
-    expect(buildChannelDraft('proj-a', webhook, '', {}).ok).toBe(false);
-    expect(buildChannelDraft('proj-a', webhook, 'hook', {})).toEqual({ ok: false, error: 'Webhook URL is required.' });
+  it('names the missing env vars when not configured, and never the retired credentials var', () => {
+    const ro = { ...alertsStatusFixture, alerts_configured: false, writes: { ...alertsStatusFixture.writes!, configured: false, missing: ['CLOUD0_GITHUB_APP_KEY_FILE'] } };
+    expect(writesText(ro)).toBe('Read-only: to propose changes, set CLOUD0_GITHUB_APP_KEY_FILE (a GitHub App installed on the infra repo) and restart cloud0.');
+    const old = { ...alertsStatusFixture, alerts_configured: false, writes: undefined };
+    for (const v of IAC_ENV_VARS) expect(writesText(old)).toContain(v);
+    expect(NOT_CONFIGURED_TEXT).not.toContain('CLOUD0_ALERTS_CREDENTIALS');
+    expect(writesText(null)).toBe('');
+  });
+  it('labels every change status', () => {
+    expect(CHANGE_STATUS_LABEL.merge_blocked).toBe('needs a human');
+    expect(CHANGE_STATUS_LABEL.proposed).toBe('waiting for CI');
   });
 });

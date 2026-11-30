@@ -617,10 +617,26 @@ export interface ProjectFailure {
   hint: string | null;
 }
 
+/** How alerting changes are written: always as pull requests on the infra repo. */
+export interface AlertsWrites {
+  mode: 'iac_pull_request';
+  configured: boolean;
+  repo: string;
+  branch: string;
+  dir: string;
+  automerge: boolean;
+  /** Env vars still to set when !configured. */
+  missing: string[];
+  hint: string;
+}
+
 export interface AlertsStatus {
+  /** True when the infra repo (GitHub App) is configured, i.e. "Open PR" works. */
   alerts_configured: boolean;
   billing_account_configured: boolean;
   projects: string[];
+  /** Absent on older servers. */
+  writes?: AlertsWrites;
   generated_at: Timestamp;
 }
 
@@ -980,6 +996,14 @@ export interface AlertPreview {
   gcloud: string;
   warnings: string[];
   requires_confirm: boolean;
+  /** Infra-repo files Open PR would write ([] when the repo is not configured/readable). */
+  iac_files?: IaCFile[];
+}
+
+export interface IaCFile {
+  path: string;
+  action: 'create' | 'update' | 'delete';
+  content: string;
 }
 
 export interface ApplyRequest {
@@ -996,6 +1020,45 @@ export interface ApplyResult {
   change_history_id: number;
   applied_at: Timestamp;
   warnings: string[];
+  /** Nothing changed in GCP: a pull request was opened on the infra repo. */
+  status?: 'proposed';
+  pr_url?: string;
+  pr_number?: number;
+  branch?: string;
+  files?: IaCFile[];
+}
+
+export type ChangeStatus = 'proposed' | 'planning' | 'plan_failed' | 'merge_blocked' | 'merged' | 'applied' | 'apply_failed' | 'closed';
+
+/** One cloud0 pull request on the infra repo. */
+export interface ChangeView {
+  number: number;
+  title: string;
+  url: string;
+  branch: string;
+  status: ChangeStatus;
+  reason: string;
+  plan_summary: string;
+  plan_url: string;
+  checks_url: string;
+  resources: string[];
+  created_at: Timestamp;
+  updated_at: Timestamp;
+  merged_at: Timestamp | null;
+}
+
+export interface ChangesResponse {
+  configured: boolean;
+  repo: string;
+  repo_url: string;
+  automerge: boolean;
+  missing: string[];
+  hint: string;
+  open: ChangeView[];
+  recent: ChangeView[];
+  checked_at: Timestamp | null;
+  error: string;
+  generated_at: Timestamp;
 }
 
 export interface AdoptRequest {

@@ -1,14 +1,5 @@
-import { useState } from 'react';
 import { formatTimestamp } from '@/lib/format';
-import {
-  SNOOZE_PRESETS,
-  durationSeconds,
-  formatDuration,
-  parseCustomHours,
-  relativeTime,
-  severityLabel,
-  severityTone,
-} from '@/lib/incidentsFormat';
+import { durationSeconds, formatDuration, relativeTime, severityLabel, severityTone } from '@/lib/incidentsFormat';
 import type { AlertSeverity, Incident } from '@/lib/types';
 import styles from './IncidentsPanel.module.css';
 
@@ -24,37 +15,12 @@ export function SeverityBadge({ severity }: { severity: AlertSeverity | '' }) {
 interface Props {
   incident: Incident;
   now: Date;
-  /** Opens the preview/apply drawer for a snooze of this incident's policy. */
-  onSnooze: (incident: Incident, seconds: number) => void;
-  /** Initial picker state (static render tests). */
-  initialPicker?: boolean;
 }
 
-const CUSTOM = 'custom';
-
-export function IncidentRow({ incident, now, onSnooze, initialPicker = false }: Props) {
-  const [picker, setPicker] = useState(initialPicker);
-  const [choice, setChoice] = useState(String(SNOOZE_PRESETS[0]!.seconds));
-  const [custom, setCustom] = useState('2');
-  const [error, setError] = useState<string | null>(null);
-
+/** One open incident. Snoozes are read-only in cloud0: "Snooze in console" links to GCP. */
+export function IncidentRow({ incident, now }: Props) {
   const dur = durationSeconds(incident.opened_at, incident.closed_at, now);
   const resource = incident.resource_name || '—';
-
-  function submit() {
-    if (choice === CUSTOM) {
-      const p = parseCustomHours(custom);
-      if (!p.ok) {
-        setError(p.error);
-        return;
-      }
-      setError(null);
-      onSnooze(incident, p.seconds);
-      return;
-    }
-    setError(null);
-    onSnooze(incident, Number(choice));
-  }
 
   return (
     <li className={`${styles.incident} ${styles[`tone_${severityTone(incident.severity)}`] ?? ''}`} data-testid="incident-row" data-incident-id={incident.id}>
@@ -68,9 +34,16 @@ export function IncidentRow({ incident, now, onSnooze, initialPicker = false }: 
         <a className={styles.link} href={incident.url} target="_blank" rel="noopener noreferrer" data-testid="incident-link">
           Open in GCP
         </a>
-        <button type="button" className={styles.btn} data-testid="incident-snooze" aria-expanded={picker} onClick={() => setPicker((v) => !v)}>
-          Snooze…
-        </button>
+        <a
+          className={styles.link}
+          href={`https://console.cloud.google.com/monitoring/alerting/snoozes?project=${encodeURIComponent(incident.project)}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          data-testid="incident-snooze"
+          title="Snoozes are read-only in cloud0: create them in Cloud Console."
+        >
+          Snooze in console
+        </a>
       </div>
       <div className={styles.facts}>
         <span data-testid="incident-resource">
@@ -83,45 +56,6 @@ export function IncidentRow({ incident, now, onSnooze, initialPicker = false }: 
         <span data-testid="incident-duration">Open for {dur === null ? '—' : formatDuration(dur)}</span>
       </div>
       {incident.summary ? <div className={styles.muted}>{incident.summary}</div> : null}
-      {picker ? (
-        <div className={styles.snoozeBox} data-testid="snooze-picker">
-          <label>
-            Mute this policy for{' '}
-            <select className={styles.select} data-testid="snooze-duration" value={choice} onChange={(e) => setChoice(e.target.value)}>
-              {SNOOZE_PRESETS.map((p) => (
-                <option key={p.seconds} value={String(p.seconds)}>
-                  {p.label}
-                </option>
-              ))}
-              <option value={CUSTOM}>Custom (up to 7 days)…</option>
-            </select>
-          </label>
-          {choice === CUSTOM ? (
-            <label>
-              <input
-                className={styles.input}
-                data-testid="snooze-custom-hours"
-                aria-label="Custom snooze hours"
-                inputMode="decimal"
-                value={custom}
-                onChange={(e) => {
-                  setCustom(e.target.value);
-                  setError(null);
-                }}
-              />{' '}
-              hours
-            </label>
-          ) : null}
-          <button type="button" className={styles.btn} data-testid="snooze-preview" onClick={submit}>
-            Preview snooze
-          </button>
-          {error ? (
-            <span className={styles.fieldError} role="alert" data-testid="snooze-error">
-              {error}
-            </span>
-          ) : null}
-        </div>
-      ) : null}
     </li>
   );
 }

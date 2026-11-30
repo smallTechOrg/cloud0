@@ -8,7 +8,10 @@
 # cloud0-reader.
 # The repo is public, so every identifier comes from repository secrets: GCP_PROJECT_ID, GCP_PROJECT_NUMBER,
 # CLOUD0_GCP_PROJECTS, CLOUD0_BIGQUERY_PROJECT, CLOUD0_BILLING_EXPORT_TABLE, CLOUD0_PASSWORD, CLOUD0_DATABASE_URL,
-# and optionally CLOUD0_BILLING_ACCOUNT_ID, CLOUD0_OPENROUTER_API_KEY.
+# and optionally CLOUD0_BILLING_ACCOUNT_ID, CLOUD0_OPENROUTER_API_KEY, CLOUD0_IAC_REPO, CLOUD0_GITHUB_APP_ID,
+# CLOUD0_GITHUB_APP_INSTALLATION_ID (alert changes become pull requests on that infra repo; the App's private key is the
+# Secret Manager secret cloud0-github-app-key), CLOUD0_JOBS_AUDIENCE and CLOUD0_JOBS_INVOKERS (scheduled jobs).
+# Optional repository *variables* CLOUD0_IAC_BRANCH, CLOUD0_IAC_DIR and CLOUD0_IAC_AUTOMERGE override their defaults.
 # The Cost table layout is not secret and comes from optional repository *variables* CLOUD0_COST_COLUMNS and
 # CLOUD0_VENDOR_COLUMNS (unset = columns follow the billing data; see .env.example for the syntax).
 #
@@ -124,15 +127,24 @@ jobs:
           CLOUD0_DATABASE_URL: ${{ secrets.CLOUD0_DATABASE_URL }}
           CLOUD0_COST_COLUMNS: ${{ vars.CLOUD0_COST_COLUMNS }}
           CLOUD0_VENDOR_COLUMNS: ${{ vars.CLOUD0_VENDOR_COLUMNS }}
+          CLOUD0_IAC_REPO: ${{ secrets.CLOUD0_IAC_REPO }}
+          CLOUD0_GITHUB_APP_ID: ${{ secrets.CLOUD0_GITHUB_APP_ID }}
+          CLOUD0_GITHUB_APP_INSTALLATION_ID: ${{ secrets.CLOUD0_GITHUB_APP_INSTALLATION_ID }}
+          CLOUD0_IAC_BRANCH: ${{ vars.CLOUD0_IAC_BRANCH }}
+          CLOUD0_IAC_DIR: ${{ vars.CLOUD0_IAC_DIR }}
+          CLOUD0_IAC_AUTOMERGE: ${{ vars.CLOUD0_IAC_AUTOMERGE }}
+          CLOUD0_JOBS_AUDIENCE: ${{ secrets.CLOUD0_JOBS_AUDIENCE }}
+          CLOUD0_JOBS_INVOKERS: ${{ secrets.CLOUD0_JOBS_INVOKERS }}
         run: |
           set -euo pipefail
-          # Apply (alert policies, budgets) needs the alerts-writer key; it is mounted only when provision.sh stored it.
-          ALERTS_KEY_VERSION="$(gcloud secrets versions list cloud0-alerts-key --filter=state=ENABLED --limit=1 --format='value(name)' 2>/dev/null || true)"
-          if [ -n "$ALERTS_KEY_VERSION" ]; then
-            echo "ALERTS_SECRET=/secrets/alerts/key.json=cloud0-alerts-key:latest" >> "$GITHUB_ENV"
-            export CLOUD0_ALERTS_CREDENTIALS=/secrets/alerts/key.json
+          # cloud0 never writes alerting config to GCP: Apply opens a pull request on the infra repo through a GitHub
+          # App. Its private key is mounted only when the cloud0-github-app-key secret has an enabled version.
+          GITHUB_APP_KEY_VERSION="$(gcloud secrets versions list cloud0-github-app-key --filter=state=ENABLED --limit=1 --format='value(name)' 2>/dev/null || true)"
+          if [ -n "$GITHUB_APP_KEY_VERSION" ]; then
+            echo "GITHUB_APP_SECRET=/secrets/github/key.pem=cloud0-github-app-key:latest" >> "$GITHUB_ENV"
+            export CLOUD0_GITHUB_APP_KEY_FILE=/secrets/github/key.pem
           else
-            echo "::notice::No cloud0-alerts-key secret: Alerts, Incidents and Budgets stay read-only."
+            echo "::notice::No cloud0-github-app-key secret: alert changes stay read-only (no pull requests on the infra repo)."
           fi
 
           # Writing GCP labels from the Attribution tab needs the labels-writer key (a third, separate account);
@@ -152,7 +164,9 @@ jobs:
           python3 - "$ENV_FILE" <<'PY'
           import json, os, sys
           env = {k: os.environ[k] for k in ["CLOUD0_GCP_PROJECTS", "CLOUD0_BIGQUERY_PROJECT", "CLOUD0_BILLING_EXPORT_TABLE", "CLOUD0_PASSWORD", "CLOUD0_DATABASE_URL"]}
-          env.update({k: os.environ[k] for k in ["CLOUD0_BILLING_ACCOUNT_ID", "CLOUD0_OPENROUTER_API_KEY", "CLOUD0_ALERTS_CREDENTIALS", "CLOUD0_LABELS_CREDENTIALS", "CLOUD0_COST_COLUMNS", "CLOUD0_VENDOR_COLUMNS"] if os.environ.get(k)})
+          env.update({k: os.environ[k] for k in ["CLOUD0_BILLING_ACCOUNT_ID", "CLOUD0_OPENROUTER_API_KEY", "CLOUD0_LABELS_CREDENTIALS", "CLOUD0_COST_COLUMNS", "CLOUD0_VENDOR_COLUMNS",
+                                                 "CLOUD0_IAC_REPO", "CLOUD0_GITHUB_APP_ID", "CLOUD0_GITHUB_APP_INSTALLATION_ID", "CLOUD0_GITHUB_APP_KEY_FILE",
+                                                 "CLOUD0_IAC_BRANCH", "CLOUD0_IAC_DIR", "CLOUD0_IAC_AUTOMERGE", "CLOUD0_JOBS_AUDIENCE", "CLOUD0_JOBS_INVOKERS"] if os.environ.get(k)})
           env.update(CLOUD0_LOG_LEVEL="info")
           open(sys.argv[1], "w").write("".join(f"{k}: {json.dumps(v)}\n" for k, v in env.items()))
           PY
@@ -176,9 +190,15 @@ jobs:
         run: |
           set -euo pipefail
           SECRET_FLAGS=()
-          SECRETS="${ALERTS_SECRET:-}"
+          SECRETS="${GITHUB_APP_SECRET:-}"
           if [ -n "${LABELS_SECRET:-}" ]; then SECRETS="${SECRETS:+$SECRETS,}${LABELS_SECRET}"; fi
           if [ -n "$SECRETS" ]; then SECRET_FLAGS=(--update-secrets="$SECRETS"); fi
+          # The retired alerts-writer key: drop its mount if an earlier revision still has it (--remove-secrets is
+          # applied before --update-secrets; the key is the same mount path the old --update-secrets used).
+          if gcloud run services describe "$SERVICE" --region "$REGION" --format=json 2>/dev/null \
+               | jq -e '[.spec.template.spec.containers[]?.volumeMounts[]?.mountPath] | index("/secrets/alerts")' >/dev/null 2>&1; then
+            SECRET_FLAGS+=(--remove-secrets=/secrets/alerts/key.json)
+          fi
 
           # Revisions are named after the commit; a re-run of the same commit (e.g. a drill) must not collide.
           SUFFIX="sha-${GITHUB_SHA::7}"

@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { getAlertHistory, getIncidents, getSnoozes, toApiError } from '@/lib/api';
 import { downloadTextFile } from '@/lib/csv';
 import { formatTimestamp } from '@/lib/format';
-import { buildHistoryCsv, buildReviewCsv, buildReviewMarkdown, historyCsvFilename, relativeTime, snoozeRequestForIncident, endSnoozeRequest } from '@/lib/incidentsFormat';
+import { buildHistoryCsv, buildReviewCsv, buildReviewMarkdown, historyCsvFilename, relativeTime } from '@/lib/incidentsFormat';
+import { SNOOZES_READ_ONLY_TEXT } from '@/lib/alertsFormat';
 import type { AlertHistoryResponse, ApplyResult, Incident, IncidentsResponse, PreviewRequest, ProjectFailure, Snooze, SnoozesResponse, WeekID } from '@/lib/types';
 import { EmptyState } from './EmptyState';
 import { ErrorBanner, bannerFromError, type BannerData } from './ErrorBanner';
@@ -43,12 +44,11 @@ export interface ActiveCardProps {
   load: Load<IncidentsResponse>;
   now: Date;
   onRefresh: () => void;
-  onSnooze: (incident: Incident, seconds: number) => void;
   onDismiss?: () => void;
 }
 
 /** "Active now": currently open incidents or the green "Nothing firing" state. */
-export function ActiveCard({ load, now, onRefresh, onSnooze, onDismiss }: ActiveCardProps) {
+export function ActiveCard({ load, now, onRefresh, onDismiss }: ActiveCardProps) {
   const { data, loading, banner } = load;
   return (
     <section className={styles.card} data-testid="incidents-active" aria-labelledby="inc-active-h">
@@ -84,7 +84,7 @@ export function ActiveCard({ load, now, onRefresh, onSnooze, onDismiss }: Active
           ) : (
             <ul className={styles.list} data-testid="incident-list">
               {data.incidents.map((i) => (
-                <IncidentRow key={`${i.project}/${i.id}`} incident={i} now={now} onSnooze={onSnooze} />
+                <IncidentRow key={`${i.project}/${i.id}`} incident={i} now={now} />
               ))}
             </ul>
           )}
@@ -151,11 +151,10 @@ export function HistoryCard({ week, load, copied = null, onCopy, onExport, onDis
 export interface SnoozesCardProps {
   load: Load<SnoozesResponse>;
   now: Date;
-  onEnd: (s: Snooze) => void;
   onDismiss?: () => void;
 }
 
-export function SnoozesCard({ load, now, onEnd, onDismiss }: SnoozesCardProps) {
+export function SnoozesCard({ load, now, onDismiss }: SnoozesCardProps) {
   const { data, loading, banner } = load;
   return (
     <section className={styles.card} data-testid="incidents-snoozes" aria-labelledby="inc-snooze-h">
@@ -165,8 +164,11 @@ export function SnoozesCard({ load, now, onEnd, onDismiss }: SnoozesCardProps) {
         </h2>
         <span className={styles.muted}>Muted policies do not notify while a snooze is active.</span>
       </div>
+      <p className={styles.muted} data-testid="snoozes-read-only">
+        {SNOOZES_READ_ONLY_TEXT}
+      </p>
       {banner ? <ErrorBanner banner={banner} onDismiss={onDismiss} /> : null}
-      {data === null ? loading ? <Skeleton label="loading snoozes" /> : null : <SnoozeList snoozes={data.snoozes} now={now} onEnd={onEnd} />}
+      {data === null ? loading ? <Skeleton label="loading snoozes" /> : null : <SnoozeList snoozes={data.snoozes} now={now} />}
     </section>
   );
 }
@@ -183,7 +185,6 @@ export default function IncidentsPanel({ week, refreshToken }: Props) {
   const [history, setHistory] = useState<Load<AlertHistoryResponse>>(EMPTY);
   const [snoozes, setSnoozes] = useState<Load<SnoozesResponse>>(EMPTY);
   const [now, setNow] = useState(() => new Date());
-  const [request, setRequest] = useState<PreviewRequest | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const alive = useRef(true);
 
@@ -243,15 +244,6 @@ export default function IncidentsPanel({ week, refreshToken }: Props) {
     };
   }, [loadActive, loadSnoozes]);
 
-  const onApplied = useCallback(
-    (_r: ApplyResult) => {
-      setRequest(null);
-      loadActive();
-      loadSnoozes();
-    },
-    [loadActive, loadSnoozes],
-  );
-
   async function copy(format: 'markdown' | 'csv') {
     if (!history.data) return;
     const text = format === 'markdown' ? buildReviewMarkdown(history.data) : buildReviewCsv(history.data);
@@ -270,7 +262,6 @@ export default function IncidentsPanel({ week, refreshToken }: Props) {
         load={active}
         now={now}
         onRefresh={loadActive}
-        onSnooze={(i, seconds) => setRequest(snoozeRequestForIncident(i, seconds))}
         onDismiss={() => setActive((s) => ({ ...s, banner: null }))}
       />
       <HistoryCard
@@ -281,8 +272,7 @@ export default function IncidentsPanel({ week, refreshToken }: Props) {
         onExport={() => history.data && downloadTextFile(historyCsvFilename(history.data.week), buildHistoryCsv(history.data))}
         onDismiss={() => setHistory((s) => ({ ...s, banner: null }))}
       />
-      <SnoozesCard load={snoozes} now={now} onEnd={(s) => setRequest(endSnoozeRequest(s))} onDismiss={() => setSnoozes((s) => ({ ...s, banner: null }))} />
-      <PreviewApplyDrawer request={request} onClose={() => setRequest(null)} onApplied={onApplied} />
+      <SnoozesCard load={snoozes} now={now} onDismiss={() => setSnoozes((s) => ({ ...s, banner: null }))} />
     </div>
   );
 }

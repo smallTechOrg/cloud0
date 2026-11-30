@@ -1,0 +1,50 @@
+{
+  "//": "Managed by cloud0. Edit through cloud0 or by hand; cloud0 rewrites this file on its next change.",
+  "resource": {
+    "google_billing_budget": {
+      "cloud0_acct": {
+        "all_updates_rule": {
+          "disable_default_iam_recipients": false,
+          "monitoring_notification_channels": [
+            "projects/proj-a/notificationChannels/111"
+          ],
+          "schema_version": "1.0"
+        },
+        "amount": {
+          "specified_amount": {
+            "currency_code": "INR",
+            "units": "6500"
+          }
+        },
+        "billing_account": "AAAAAA-BBBBBB-CCCCCC",
+        "budget_filter": {
+          "calendar_period": "MONTH",
+          "credit_types_treatment": "INCLUDE_ALL_CREDITS",
+          "projects": [
+            "projects/proj-a",
+            "projects/123456"
+          ]
+        },
+        "display_name": "cloud0-account-monthly",
+        "threshold_rules": [
+          {
+            "spend_basis": "CURRENT_SPEND",
+            "threshold_percent": 0.5
+          },
+          {
+            "spend_basis": "CURRENT_SPEND",
+            "threshold_percent": 0.8
+          },
+          {
+            "spend_basis": "CURRENT_SPEND",
+            "threshold_percent": 1
+          },
+          {
+            "spend_basis": "FORECASTED_SPEND",
+            "threshold_percent": 1
+          }
+        ]
+      }
+    }
+  }
+}

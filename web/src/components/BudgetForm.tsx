@@ -10,9 +10,10 @@ import {
   type ScopeKind,
 } from '@/lib/budgetsFormat';
 import type { AlertChannel, AlertSeverity, BudgetDraft, BudgetSuggestion, BudgetThreshold, RoutingResponse } from '@/lib/types';
+import { WRITE_HINT } from './BudgetCard';
 import styles from './BudgetsPanel.module.css';
 
-export type BudgetFormMode = 'create' | 'edit' | 'adopt';
+export type BudgetFormMode = 'create' | 'edit';
 
 export interface BudgetFormProps {
   initial: FormState;
@@ -38,7 +39,7 @@ const SCOPES: { id: ScopeKind; label: string }[] = [
   { id: 'services', label: 'Per service' },
   { id: 'projects', label: 'Per project' },
 ];
-const TITLES: Record<BudgetFormMode, string> = { create: 'Create budget', edit: 'Edit budget', adopt: 'Adopt budget as managed copy' };
+const TITLES: Record<BudgetFormMode, string> = { create: 'Create budget', edit: 'Edit budget' };
 
 function toggle(list: string[], v: string): string[] {
   return list.includes(v) ? list.filter((x) => x !== v) : [...list, v];
@@ -98,7 +99,6 @@ export function BudgetForm({
     <form className={styles.form} onSubmit={submit} noValidate data-testid="budget-form" data-mode={mode} aria-label={TITLES[mode]}>
       <div className={styles.sectionHead}>
         <h3 style={{ margin: 0 }}>{TITLES[mode]}</h3>
-        {mode === 'adopt' ? <span className={styles.hint}>Creates a cloud0-managed copy; the original budget stays untouched.</span> : null}
       </div>
 
       <fieldset className={styles.field}>
@@ -289,13 +289,13 @@ export function BudgetForm({
       </fieldset>
 
       <div className={styles.actions}>
-        <button type="submit" className={styles.primary} data-testid="budget-submit" disabled={!canWrite} title={canWrite ? undefined : 'Set CLOUD0_ALERTS_CREDENTIALS and restart to enable changes — see README → Alerts setup.'}>
+        <button type="submit" className={styles.primary} data-testid="budget-submit" disabled={!canWrite} title={canWrite ? undefined : WRITE_HINT}>
           Preview changes
         </button>
         <button type="button" className={styles.btn} data-testid="budget-cancel" onClick={onCancel}>
           Cancel
         </button>
-        <span className={styles.hint}>Nothing changes in GCP until you apply the preview.</span>
+        <span className={styles.hint}>Nothing changes in GCP: the preview&apos;s Open PR proposes it on the infra repo.</span>
       </div>
     </form>
   );

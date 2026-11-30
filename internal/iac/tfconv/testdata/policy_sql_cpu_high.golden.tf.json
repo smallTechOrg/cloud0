@@ -1,0 +1,48 @@
+{
+  "//": "Managed by cloud0. Edit through cloud0 or by hand; cloud0 rewrites this file on its next change.",
+  "resource": {
+    "google_monitoring_alert_policy": {
+      "cloud0_sql_cpu_high": {
+        "combiner": "OR",
+        "conditions": [
+          {
+            "condition_threshold": {
+              "aggregations": [
+                {
+                  "alignment_period": "60s",
+                  "cross_series_reducer": "REDUCE_MAX",
+                  "group_by_fields": [
+                    "resource.label.database_id"
+                  ],
+                  "per_series_aligner": "ALIGN_MEAN"
+                }
+              ],
+              "comparison": "COMPARISON_GT",
+              "duration": "300s",
+              "filter": "resource.type = \"cloudsql_database\" AND metric.type = \"cloudsql.googleapis.com/database/cpu/utilization\"",
+              "threshold_value": 0.8,
+              "trigger": {
+                "count": 1
+              }
+            },
+            "display_name": "Cloud SQL CPU utilization > 80 % for 5 min"
+          }
+        ],
+        "display_name": "cloud0: Cloud SQL CPU high",
+        "documentation": {
+          "content": "**Cloud SQL CPU utilization is above 80 %** for 5 min on a database in this project.\n\nLook for slow or runaway queries (Query Insights), connection storms, or an undersized tier.\n\nManaged by cloud0 (template `sql_cpu_high`); edit it from the Alerts tab, not in the console.",
+          "mime_type": "text/markdown"
+        },
+        "enabled": true,
+        "notification_channels": [
+          "projects/proj-a/notificationChannels/111"
+        ],
+        "severity": "WARNING",
+        "user_labels": {
+          "cloud0-template": "sql_cpu_high",
+          "managed-by": "cloud0"
+        }
+      }
+    }
+  }
+}

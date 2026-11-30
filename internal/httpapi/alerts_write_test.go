@@ -41,20 +41,8 @@ func (f *fakeEngine) Apply(_ context.Context, req alerting.ApplyRequest) (alerti
 	if f.applyErr != nil {
 		return alerting.ApplyResult{}, f.applyErr
 	}
-	return alerting.ApplyResult{OK: true, Kind: "policy", Action: "delete", Target: "projects/proj-a/alertPolicies/1", ChangeHistoryID: 3}, nil
-}
-
-type fakeAdopter struct {
-	req alerting.AdoptRequest
-	err error
-}
-
-func (f *fakeAdopter) Preview(_ context.Context, req alerting.AdoptRequest) (alerting.AdoptPreview, error) {
-	f.req = req
-	if f.err != nil {
-		return alerting.AdoptPreview{}, f.err
-	}
-	return alerting.AdoptPreview{Shape: req.Shape, Replaces: []string{req.Target}}, nil
+	return alerting.ApplyResult{OK: true, Kind: "policy", Action: "delete", Target: "projects/proj-a/alertPolicies/1", ChangeHistoryID: 3,
+		Status: alerting.StatusProposed, PRURL: "https://github.com/acme/infra/pull/7", PRNumber: 7, Branch: "cloud0/policy-delete-x-1"}, nil
 }
 
 func alertsWriteServer(t *testing.T, deps *AlertsDeps) (http.Handler, *bytes.Buffer) {
@@ -190,10 +178,12 @@ func TestAlertsApplyErrors(t *testing.T) {
 	}{
 		{"stale", fmt.Errorf("%w: live changed", alerting.ErrPreviewStale), 409, "preview_stale", "Run preview again and review the new diff."},
 		{"confirm", alerting.ErrConfirmRequired, 400, "confirm_required", "Resend with confirm_delete: true after reviewing the delete preview."},
-		{"denied", alerting.ErrPermissionDenied, 403, "permission_denied", "roles/monitoring."},
+		{"denied", alerting.ErrPermissionDenied, 403, "permission_denied", "roles/monitoring.viewer"},
+		{"github denied", fmt.Errorf("%w: the GitHub App cannot access acme/infra", alerting.ErrPermissionDenied), 403, "permission_denied", "Install the GitHub App"},
+		{"read only", fmt.Errorf("%w: snoozes", alerting.ErrReadOnly), 409, "read_only", "infra repo"},
 		{"upstream", fmt.Errorf("%w: status 500", alerting.ErrUpstream), 502, "upstream_error", ""},
 		{"disabled", alerting.ErrAPIDisabled, 503, "api_disabled", "gcloud services enable"},
-		{"notconf", alerting.ErrNotConfigured, 503, "alerts_not_configured", "CLOUD0_ALERTS_CREDENTIALS"},
+		{"notconf", alerting.ErrNotConfigured, 503, "alerts_not_configured", "CLOUD0_GITHUB_APP_KEY_FILE"},
 		{"notfound", alerting.ErrNotFound, 404, "not_found", ""},
 	}
 	for _, c := range cases {
@@ -215,20 +205,35 @@ func TestAlertsApplyErrors(t *testing.T) {
 	}
 }
 
+func TestAlertsApplyReturnsPullRequest(t *testing.T) {
+	h, _ := alertsWriteServer(t, &AlertsDeps{Writable: true, Engine: &fakeEngine{}})
+	rec := postAlerts(h, "/alerts/apply", `{"preview_token":"pv_abc","confirm_delete":true}`)
+	if rec.Code != 200 {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	var m map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &m)
+	if m["status"] != "proposed" || m["pr_url"] != "https://github.com/acme/infra/pull/7" || m["pr_number"] != float64(7) {
+		t.Fatalf("body = %v", m)
+	}
+	if _, ok := m["files"].([]any); !ok {
+		t.Fatalf("files must be a list: %v", m["files"])
+	}
+}
+
 func TestAlertsPermissionHintNamesRole(t *testing.T) {
 	h, _ := alertsWriteServer(t, &AlertsDeps{Writable: true, Engine: &fakeEngine{prevErr: alerting.ErrPermissionDenied}})
 	rec := postAlerts(h, "/alerts/preview", `{"kind":"uptime_check","action":"delete","target":"projects/proj-a/uptimeCheckConfigs/abc"}`)
 	_, hint := errCode(t, rec)
-	if rec.Code != 403 || !strings.Contains(hint, "roles/monitoring.uptimeCheckConfigEditor") || !strings.Contains(hint, "proj-a") {
+	if rec.Code != 403 || !strings.Contains(hint, "roles/monitoring.viewer") || !strings.Contains(hint, "proj-a") {
 		t.Fatalf("%d hint %q", rec.Code, hint)
 	}
 }
 
 func TestAlertsNotConfigured(t *testing.T) {
 	bodies := map[string]string{
-		"/alerts/preview":       `{"kind":"policy","action":"delete","target":"t"}`,
-		"/alerts/apply":         `{"preview_token":"pv_a"}`,
-		"/alerts/adopt/preview": `{"shape":"zero_cpu_spike"}`,
+		"/alerts/preview": `{"kind":"policy","action":"delete","target":"t"}`,
+		"/alerts/apply":   `{"preview_token":"pv_a"}`,
 	}
 	for name, deps := range map[string]*AlertsDeps{
 		"nil alerts": nil,
@@ -238,65 +243,54 @@ func TestAlertsNotConfigured(t *testing.T) {
 		h, _ := alertsWriteServer(t, deps)
 		for path, body := range bodies {
 			rec := postAlerts(h, path, body)
-			code, hint := errCode(t, rec)
-			if rec.Code != 503 || code != "alerts_not_configured" || !strings.Contains(hint, "CLOUD0_ALERTS_CREDENTIALS") {
+			code, _ := errCode(t, rec)
+			if rec.Code != 503 || code != "alerts_not_configured" {
 				t.Errorf("%s %s: %d %s", name, path, rec.Code, rec.Body)
 			}
 		}
 	}
-	// Reader-only: apply and budget previews are refused, policy previews work.
+	// No GitHub App: previews (budgets included) work, apply names the missing variables.
 	eng := &fakeEngine{}
-	h, _ := alertsWriteServer(t, &AlertsDeps{Writable: false, Engine: eng, Adopter: &fakeAdopter{}})
-	if rec := postAlerts(h, "/alerts/apply", `{"preview_token":"pv_a"}`); rec.Code != 503 {
-		t.Fatalf("apply read-only: %d", rec.Code)
+	h, _ := alertsWriteServer(t, &AlertsDeps{Writable: false, Engine: eng})
+	rec := postAlerts(h, "/alerts/apply", `{"preview_token":"pv_a"}`)
+	code, hint := errCode(t, rec)
+	if rec.Code != 503 || code != "alerts_not_configured" {
+		t.Fatalf("apply read-only: %d %s", rec.Code, rec.Body)
 	}
-	if rec := postAlerts(h, "/alerts/preview", `{"kind":"budget","action":"delete","target":"b"}`); rec.Code != 503 {
+	for _, v := range []string{"CLOUD0_IAC_REPO", "CLOUD0_GITHUB_APP_ID", "CLOUD0_GITHUB_APP_INSTALLATION_ID", "CLOUD0_GITHUB_APP_KEY_FILE"} {
+		if !strings.Contains(hint, v) {
+			t.Errorf("hint %q does not name %s", hint, v)
+		}
+	}
+	if strings.Contains(rec.Body.String(), "CLOUD0_ALERTS_CREDENTIALS") {
+		t.Error("the retired write-credentials variable must not be suggested")
+	}
+	if rec := postAlerts(h, "/alerts/preview", `{"kind":"budget","action":"delete","target":"b"}`); rec.Code != 200 {
 		t.Fatalf("budget preview read-only: %d", rec.Code)
-	}
-	if rec := postAlerts(h, "/alerts/adopt/preview", `{"shape":"budget_account"}`); rec.Code != 503 {
-		t.Fatalf("budget adopt read-only: %d", rec.Code)
 	}
 	if rec := postAlerts(h, "/alerts/preview", `{"kind":"policy","action":"disable","target":"t"}`); rec.Code != 200 {
 		t.Fatalf("policy preview read-only: %d", rec.Code)
 	}
-	if eng.calls != 1 {
+	if eng.calls != 2 {
 		t.Fatalf("engine calls %d", eng.calls)
 	}
 }
 
-func TestAlertsAdoptPreview(t *testing.T) {
-	ad := &fakeAdopter{}
-	h, _ := alertsWriteServer(t, &AlertsDeps{Writable: true, Engine: &fakeEngine{}, Adopter: ad})
+func TestAlertsAdoptRetired(t *testing.T) {
+	h, _ := alertsWriteServer(t, &AlertsDeps{Writable: true, Engine: &fakeEngine{}})
 	rec := postAlerts(h, "/alerts/adopt/preview", `{"shape":"zero_cpu_spike","target":"projects/proj-a/alertPolicies/222"}`)
-	if rec.Code != 200 {
+	if code, _ := errCode(t, rec); rec.Code != 409 || code != "read_only" || !strings.Contains(rec.Body.String(), "infra repo") {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
-	}
-	var m map[string]any
-	_ = json.Unmarshal(rec.Body.Bytes(), &m)
-	for _, k := range []string{"previews", "follow_up", "notes", "replaces"} {
-		if _, ok := m[k].([]any); !ok {
-			t.Errorf("%s must be a list: %v", k, m[k])
-		}
-	}
-	if ad.req.Target != "projects/proj-a/alertPolicies/222" {
-		t.Fatalf("not delegated: %+v", ad.req)
-	}
-	if rec := postAlerts(h, "/alerts/adopt/preview", `{"shape":"weird"}`); rec.Code != 400 {
-		t.Fatalf("bad shape: %d", rec.Code)
 	}
 	if rec := postAlerts(h, "/alerts/adopt/preview", `{"shape":"zero_cpu_spike","x":1}`); rec.Code != 400 {
 		t.Fatalf("unknown field: %d", rec.Code)
-	}
-	h, _ = alertsWriteServer(t, &AlertsDeps{Writable: true, Engine: &fakeEngine{}, Adopter: &fakeAdopter{err: alerting.ErrNotFound}})
-	if rec := postAlerts(h, "/alerts/adopt/preview", `{"shape":"high_memory_load"}`); rec.Code != 404 {
-		t.Fatalf("adopter not found: %d", rec.Code)
 	}
 }
 
 func TestAlertsSecretsNeverLoggedOrEchoed(t *testing.T) {
 	leaky := fmt.Errorf("%w: POST %s failed: token=abc123SECRET", alerting.ErrUpstream, secretWebhook)
 	eng := &fakeEngine{prevErr: leaky, applyErr: leaky}
-	h, logs := alertsWriteServer(t, &AlertsDeps{Writable: true, Engine: eng, Adopter: &fakeAdopter{err: leaky}})
+	h, logs := alertsWriteServer(t, &AlertsDeps{Writable: true, Engine: eng})
 	body := `{"kind":"channel","action":"create","params":{"type":"webhook_tokenauth","display_name":"hook","labels":{},"sensitive_labels":{"url":"` + secretWebhook + `"}}}`
 	for _, c := range []struct{ path, body string }{
 		{"/alerts/preview", body},

@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 
-// Budgets tab against the live binary (needs CLOUD0_ALERTS_CREDENTIALS and a
-// billing account). Never clicks Apply: GCP is read-only for this spec.
+// Budgets tab against the live binary (needs a billing account the service can
+// read). Never clicks Open PR: this spec opens no pull request.
 test('Budgets tab: unmanaged budget, suggestions with a basis, create form opens the preview drawer', async ({ page }) => {
   await page.goto('/');
   await expect(page.getByTestId('api-status')).toContainText('connected', { timeout: 15_000 });
@@ -9,12 +9,12 @@ test('Budgets tab: unmanaged budget, suggestions with a basis, create form opens
   const panel = page.getByTestId('budgets-panel');
   await expect(panel).toBeVisible();
 
-  // The pre-existing budget is listed as unmanaged and offers adopt.
+  // The pre-existing budget is listed as unmanaged and read-only (defined in the infra repo).
   const unmanaged = panel.locator('[data-testid="budget-card"][data-managed="false"]').first();
   await expect(unmanaged).toBeVisible({ timeout: 30_000 });
   await expect(unmanaged.getByTestId('budget-badge')).toHaveText('Unmanaged');
   await expect(unmanaged.getByTestId('budget-amount')).toContainText('₹');
-  await expect(unmanaged.getByTestId('budget-adopt')).toBeVisible();
+  await expect(unmanaged.getByTestId('budget-readonly')).toContainText('Defined in the infra repo');
 
   // Suggestions render, each with a basis line.
   const rows = panel.getByTestId('suggestion-row');

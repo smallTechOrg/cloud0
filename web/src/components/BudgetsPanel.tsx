@@ -27,7 +27,7 @@ import type {
   RoutingResponse,
 } from '@/lib/types';
 import PreviewApplyDrawer from '@/components/PreviewApplyDrawer';
-import { BudgetCard } from './BudgetCard';
+import { BudgetCard, WRITE_HINT } from './BudgetCard';
 import { BudgetForm, type BudgetFormMode } from './BudgetForm';
 import styles from './BudgetsPanel.module.css';
 import { ChangeHistoryTable } from './ChangeHistoryTable';
@@ -35,16 +35,14 @@ import { EmptyState } from './EmptyState';
 import { ErrorBanner, bannerFromError, type BannerData } from './ErrorBanner';
 import { SuggestionList } from './SuggestionList';
 
-export const SETUP_HINT = 'Set CLOUD0_ALERTS_CREDENTIALS to the cloud0-alerts service-account key path and restart — see README → Alerts setup.';
+export const SETUP_HINT = WRITE_HINT;
 
-/** Plain setup hint shown when budgets cannot be read (503 alerts_not_configured). */
+/** Plain setup hint: budgets cannot be read (503 alerts_not_configured), or changes cannot be proposed. */
 export function BudgetsSetupHint({ hint = SETUP_HINT }: { hint?: string }) {
   return (
     <div className={styles.setup} role="status" data-testid="budgets-not-configured">
-      <strong>Budgets are not set up yet</strong>
-      <p>
-        Budgets use the write-capable cloud0-alerts service account. {hint}
-      </p>
+      <strong>Budget changes are read-only</strong>
+      <p>cloud0 never writes budgets to Google Cloud: changes are opened as pull requests on the Terraform infra repo. {hint}</p>
     </div>
   );
 }
@@ -179,10 +177,6 @@ export default function BudgetsPanel({ refreshToken }: Props) {
     setApplied(null);
     setForm({ mode: 'create', initial: initialForm(s ?? suggestions.find((x) => x.scope === 'account') ?? null), target: '', unmanagedEdit: false, key: `create-${s?.service_id ?? 'new'}-${Date.now()}` });
   }
-  function openAdopt(b: BudgetView) {
-    setApplied(null);
-    setForm({ mode: 'adopt', initial: formFromBudget(b, true), target: '', unmanagedEdit: false, key: `adopt-${b.name}` });
-  }
   function openEdit(b: BudgetView) {
     setApplied(null);
     setForm({ mode: 'edit', initial: formFromBudget(b, false), target: b.name, unmanagedEdit: !b.managed, key: `edit-${b.name}` });
@@ -192,7 +186,9 @@ export default function BudgetsPanel({ refreshToken }: Props) {
     setRequest(form.mode === 'edit' ? updateRequest(form.target, draft) : createRequest(draft));
   }
   function onApplied(r: ApplyResult) {
-    setApplied(`${r.action} ${r.kind} applied${r.target ? ` (${r.target})` : ''} — recorded in the change history as #${r.change_history_id}.`);
+    setApplied(
+      `Pull request${r.pr_number ? ` #${r.pr_number}` : ''} opened to ${r.action} the ${r.kind}${r.target ? ` (${r.target})` : ''}: it changes Google Cloud once merged and applied (see Alerts → Changes). Recorded in the change history as #${r.change_history_id}.`,
+    );
     setForm(null);
     setReload((n) => n + 1);
   }
@@ -252,7 +248,6 @@ export default function BudgetsPanel({ refreshToken }: Props) {
                   spent={scope === null ? null : (spend[scope] ?? null)}
                   month={month}
                   canWrite={canWrite}
-                  onAdopt={openAdopt}
                   onEdit={openEdit}
                   onDelete={(x) => setRequest(deleteRequest(x.name))}
                 />

@@ -1,0 +1,48 @@
+{
+  "//": "Managed by cloud0. Edit through cloud0 or by hand; cloud0 rewrites this file on its next change.",
+  "resource": {
+    "google_monitoring_alert_policy": {
+      "cloud0_lb_5xx_burst": {
+        "combiner": "OR",
+        "conditions": [
+          {
+            "condition_threshold": {
+              "aggregations": [
+                {
+                  "alignment_period": "600s",
+                  "cross_series_reducer": "REDUCE_SUM",
+                  "group_by_fields": [
+                    "resource.labels.url_map_name"
+                  ],
+                  "per_series_aligner": "ALIGN_DELTA"
+                }
+              ],
+              "comparison": "COMPARISON_GT",
+              "duration": "0s",
+              "filter": "metric.type=\"loadbalancing.googleapis.com/https/request_count\" AND resource.type=\"https_lb_rule\" AND metric.labels.response_code_class=500",
+              "threshold_value": 5,
+              "trigger": {
+                "count": 1
+              }
+            },
+            "display_name": "Load balancer 5xx burst: more than 5 in 10 min"
+          }
+        ],
+        "display_name": "cloud0: Load balancer 5xx burst",
+        "documentation": {
+          "content": "More than the configured number of HTTP 5xx responses were returned by an external HTTP(S) load balancer within the window. Each URL map is evaluated separately.\n\n**First look:** check backend health in the load balancer page, then the Cloud Run **Errors** tab in cloud0 and Logs Explorer (`resource.type=\"http_load_balancer\"`).",
+          "mime_type": "text/markdown"
+        },
+        "enabled": true,
+        "notification_channels": [
+          "projects/proj-a/notificationChannels/111"
+        ],
+        "severity": "ERROR",
+        "user_labels": {
+          "cloud0-template": "lb_5xx_burst",
+          "managed-by": "cloud0"
+        }
+      }
+    }
+  }
+}

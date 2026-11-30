@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { formFromBudget, initialForm } from '@/lib/budgetsFormat';
+import { initialForm } from '@/lib/budgetsFormat';
 import { budgetSuggestionsFixture, budgetsFixture, channelsFixture, historyFixture, routingFixture } from '@/lib/fixtures3';
 import type { BudgetView } from '@/lib/types';
 import { BudgetCard } from './BudgetCard';
@@ -13,15 +13,16 @@ import { SuggestionList } from './SuggestionList';
 const noop = () => undefined;
 const unmanaged = budgetsFixture.budgets[0] as BudgetView;
 const suggestion = budgetSuggestionsFixture.suggestions[0]!;
+const managedBudget: BudgetView = { ...unmanaged, managed: true, display_name: 'cloud0-account-monthly', adopt_shape: '' };
 
 function card(over: Record<string, unknown> = {}, b: BudgetView = unmanaged) {
   return renderToStaticMarkup(
-    createElement(BudgetCard, { budget: b, currency: 'INR', canWrite: true, onAdopt: noop, onEdit: noop, onDelete: noop, ...over }),
+    createElement(BudgetCard, { budget: b, currency: 'INR', canWrite: true, onEdit: noop, onDelete: noop, ...over }),
   );
 }
 
 describe('BudgetCard', () => {
-  it('shows an unmanaged budget with INR amount, scope, thresholds, channels and adopt', () => {
+  it('shows an unmanaged budget read-only: INR amount, scope, thresholds, channels, no adopt/edit/delete', () => {
     const html = card();
     expect(html).toContain('Example-budget');
     expect(html).toContain('>Unmanaged<');
@@ -31,9 +32,11 @@ describe('BudgetCard', () => {
     expect(html).toContain('90 % spend');
     expect(html).toContain('No monitoring channels');
     expect(html).toContain('No monitoring notification channels');
-    expect(html).toContain('data-testid="budget-adopt"');
-    expect(html).toContain('data-testid="budget-edit"');
-    expect(html).toContain('data-testid="budget-delete"');
+    expect(html).not.toContain('budget-adopt');
+    expect(html).not.toContain('data-testid="budget-edit"');
+    expect(html).not.toContain('data-testid="budget-delete"');
+    expect(html).toContain('data-testid="budget-readonly"');
+    expect(html).toContain('Defined in the infra repo');
   });
   it('renders the month-to-date progress bar with tone', () => {
     const html = card({ spent: 4200, month: '2026-10' });
@@ -43,23 +46,26 @@ describe('BudgetCard', () => {
     expect(html).toContain('₹4,200.00 spent in 2026-10');
     expect(card({ spent: null })).toContain('budget-no-progress');
   });
-  it('managed budget has no adopt button and forecast chip', () => {
+  it('managed budget has edit/delete, no adopt button, and the forecast chip', () => {
     const managed: BudgetView = { ...unmanaged, managed: true, display_name: 'cloud0-account-monthly', adopt_shape: '', thresholds: [{ percent: 100, basis: 'forecasted_spend' }], warnings: [] };
     const html = card({}, managed);
     expect(html).toContain('>Managed<');
     expect(html).not.toContain('budget-adopt');
+    expect(html).toContain('data-testid="budget-edit"');
+    expect(html).toContain('data-testid="budget-delete"');
     expect(html).toContain('100 % forecast');
   });
-  it('disables write actions with the setup hint when alerts are not configured', () => {
-    const html = card({ canWrite: false });
+  it('disables write actions with the setup hint when the infra repo is not configured', () => {
+    const html = card({ canWrite: false }, managedBudget);
     expect(html).toContain('disabled=""');
-    expect(html).toContain('CLOUD0_ALERTS_CREDENTIALS');
+    expect(html).toContain('CLOUD0_GITHUB_APP_KEY_FILE');
+    expect(html).not.toContain('CLOUD0_ALERTS_CREDENTIALS');
   });
   it('renders the inline delete confirmation', () => {
-    const html = card({ initialConfirmDelete: true });
+    const html = card({ initialConfirmDelete: true }, managedBudget);
     expect(html).toContain('budget-delete-confirm');
     expect(html).toContain('Preview delete');
-    expect(html).toContain('nothing is removed until you apply it');
+    expect(html).toContain('nothing is removed until its pull request is merged and applied');
   });
 });
 
@@ -90,20 +96,13 @@ describe('BudgetForm', () => {
     expect(html.match(/data-testid="budget-threshold-row"/g)).toHaveLength(4);
     expect(html).toContain('of forecast');
     expect(html).toContain('Following routing for ERROR');
-    expect(html).toContain('Nothing changes in GCP until you apply the preview.');
+    expect(html).toContain('Open PR proposes it on the infra repo');
   });
   it('shows field errors', () => {
     const html = form({ initialErrors: { amount: 'Enter an amount.', thresholds: 'Add at least one threshold.' } });
     expect(html).toContain('Enter an amount.');
     expect(html).toContain('Add at least one threshold.');
     expect(html).toContain('role="alert"');
-  });
-  it('adopt mode explains the managed copy and prefills from the unmanaged budget', () => {
-    const html = form({ mode: 'adopt', initial: formFromBudget(unmanaged, true) });
-    expect(html).toContain('Adopt budget as managed copy');
-    expect(html).toContain('value="cloud0-example-budget"');
-    expect(html).toContain('value="5000"');
-    expect(html).toContain('the original budget stays untouched');
   });
   it('submit is disabled without write credentials', () => {
     expect(form({ canWrite: false })).toMatch(/data-testid="budget-submit"[^>]*disabled/);
@@ -154,8 +153,10 @@ describe('ChangeHistoryTable', () => {
 describe('BudgetsSetupHint', () => {
   it('shows the plain setup hint', () => {
     const html = renderToStaticMarkup(createElement(BudgetsSetupHint));
-    expect(html).toContain('not set up yet');
-    expect(html).toContain('CLOUD0_ALERTS_CREDENTIALS');
+    expect(html).toContain('read-only');
+    expect(html).toContain('pull requests on the Terraform infra repo');
+    expect(html).toContain('CLOUD0_IAC_REPO');
+    expect(html).not.toContain('CLOUD0_ALERTS_CREDENTIALS');
     expect(html).toContain('README');
   });
 });

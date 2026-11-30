@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"sort"
 	"sync"
 	"time"
 )
@@ -14,7 +13,7 @@ import (
 const engTokenTTL = 10 * time.Minute
 
 // engPending is everything Apply needs, kept in memory only (a restart
-// invalidates every token). Sensitive channel labels live here and nowhere else.
+// invalidates every token).
 type engPending struct {
 	token, hash string
 	expires     time.Time
@@ -30,9 +29,10 @@ type engPending struct {
 	uptime      UptimeDraft
 	budget      BudgetDraft
 	budgetChans []string
-	snooze      SnoozeDraft
-	channel     ChannelDraft
 	extraIgnore map[string]bool // diff ignore keys
+	// liveName is the display name of the live resource (uptime/budget update
+	// and delete): the infra-repo key of an existing object never changes.
+	liveName string
 }
 
 type engTokens struct {
@@ -91,28 +91,9 @@ func engCurrentHash(raw json.RawMessage) string {
 	return engHashBytes(engCanonical(v))
 }
 
-// engSecretDigest folds sensitive channel labels into the token so two
-// previews differing only in a secret never share a token. Not reversible
-// and never persisted.
-func engSecretDigest(m map[string]string) []byte {
-	if len(m) == 0 {
-		return nil
-	}
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	h := sha256.New()
-	for _, k := range keys {
-		fmt.Fprintf(h, "%d:%s=%d:%s;", len(k), k, len(m[k]), m[k])
-	}
-	return h.Sum(nil)
-}
-
 // engToken = "pv_" + hex SHA-256 over (kind, action, target, canonical desired, live hash).
 func engToken(p *engPending) (token, hash string) {
 	d, _ := engDecode(p.desired)
-	hash = engHashBytes([]byte(p.kind), []byte(p.action), []byte(p.target), engCanonical(d), []byte(p.currentHash), engSecretDigest(p.channel.SensitiveLabels))
+	hash = engHashBytes([]byte(p.kind), []byte(p.action), []byte(p.target), engCanonical(d), []byte(p.currentHash))
 	return "pv_" + hash, hash
 }

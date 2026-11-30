@@ -15,16 +15,16 @@ export interface BudgetCardProps {
   spent?: number | null;
   /** Month id of `spent`, shown next to the bar. */
   month?: string;
-  /** False when CLOUD0_ALERTS_CREDENTIALS is unset: write actions are disabled with the setup hint. */
+  /** False when the infra repo (GitHub App) is not configured: write actions are disabled with the setup hint. */
   canWrite: boolean;
-  onAdopt: (b: BudgetView) => void;
   onEdit: (b: BudgetView) => void;
   onDelete: (b: BudgetView) => void;
   /** Initial state of the inline delete confirmation (tests render it statically). */
   initialConfirmDelete?: boolean;
 }
 
-const WRITE_HINT = 'Set CLOUD0_ALERTS_CREDENTIALS and restart to enable changes — see README → Alerts setup.';
+export const WRITE_HINT =
+  'Changes are opened as pull requests on the infra repo: set CLOUD0_IAC_REPO, CLOUD0_GITHUB_APP_ID, CLOUD0_GITHUB_APP_INSTALLATION_ID and CLOUD0_GITHUB_APP_KEY_FILE and restart — see README → Alerts setup.';
 
 export function BudgetCard({
   budget: b,
@@ -34,7 +34,6 @@ export function BudgetCard({
   spent = null,
   month,
   canWrite,
-  onAdopt,
   onEdit,
   onDelete,
   initialConfirmDelete = false,
@@ -109,7 +108,7 @@ export function BudgetCard({
       {confirming ? (
         <div className={styles.confirm} role="alertdialog" aria-label={`Confirm delete ${b.display_name}`} data-testid="budget-delete-confirm">
           <span>
-            Delete <strong>{b.display_name}</strong>?{b.managed ? '' : ' This budget is not managed by cloud0.'} A delete preview opens; nothing is removed until you apply it.
+            Delete <strong>{b.display_name}</strong>? A delete preview opens; nothing is removed until its pull request is merged and applied.
           </span>
           <button
             type="button"
@@ -126,20 +125,20 @@ export function BudgetCard({
             Cancel
           </button>
         </div>
-      ) : (
+      ) : b.managed ? (
         <div className={styles.actions}>
-          {!b.managed && b.adopt_shape === 'budget_account' ? (
-            <button type="button" className={styles.primary} data-testid="budget-adopt" disabled={!canWrite} title={title} onClick={() => onAdopt(b)}>
-              Adopt as managed copy
-            </button>
-          ) : null}
           <button type="button" className={styles.btn} data-testid="budget-edit" disabled={!canWrite} title={title} onClick={() => onEdit(b)}>
             Edit
           </button>
           <button type="button" className={styles.danger} data-testid="budget-delete" disabled={!canWrite} title={title} onClick={() => setConfirming(true)}>
             Delete
           </button>
-          {!b.managed ? <span className={styles.hint}>Adopting creates a cloud0-managed copy; the original is never deleted automatically.</span> : null}
+        </div>
+      ) : (
+        <div className={styles.actions}>
+          <span className={styles.hint} data-testid="budget-readonly">
+            Defined in the infra repo: not managed by cloud0 (its name does not start with cloud0-), so it is read-only here.
+          </span>
         </div>
       )}
     </article>

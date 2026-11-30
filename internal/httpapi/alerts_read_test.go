@@ -353,9 +353,14 @@ func TestAlertsReadStatusGolden(t *testing.T) {
 	if st != 200 {
 		t.Fatal(st, m)
 	}
-	wantKeys(t, "status", m, "alerts_configured,billing_account_configured,projects,generated_at")
+	wantKeys(t, "status", m, "alerts_configured,billing_account_configured,projects,writes,generated_at")
 	if m["alerts_configured"] != true || m["billing_account_configured"] != true {
 		t.Fatalf("flags: %v", m)
+	}
+	w, _ := m["writes"].(map[string]any)
+	wantKeys(t, "writes", w, "mode,configured,repo,branch,dir,automerge,missing,hint")
+	if w["mode"] != "iac_pull_request" || w["configured"] != true || w["branch"] != "main" || w["dir"] != "gcp/{project}" || w["automerge"] != true {
+		t.Fatalf("writes: %v", w)
 	}
 	if got := list(t, m, "projects"); len(got) != 2 || got[0] != "proj-a" {
 		t.Fatalf("projects: %v", got)
@@ -809,23 +814,56 @@ func TestAlertsReadBudgetsGoldenAndGate(t *testing.T) {
 	wantKeys(t, "threshold", list(t, b1, "thresholds")[0].(map[string]any), "percent,basis")
 	_ = list(t, b1, "service_ids")
 
-	e.budgets.err = fmt.Errorf("%w: grant roles/billing.costsManager", alerting.ErrPermissionDenied)
+	e.budgets.err = fmt.Errorf("%w: grant roles/billing.viewer", alerting.ErrPermissionDenied)
 	st, m = e.get("/api/v1/budgets")
 	er := wantErr(t, st, m, 403, "permission_denied")
-	if er["hint"] == nil || !strings.Contains(er["hint"].(string), "billing.costsManager") {
+	if er["hint"] == nil || !strings.Contains(er["hint"].(string), "billing.viewer") {
 		t.Fatalf("hint: %v", er["hint"])
 	}
 
-	// Reader-only wiring: budgets need the alerts credentials.
+	// Without the GitHub App budgets are still read (with the service's own credentials).
 	ro := newRDEnv(t, false)
-	for _, p := range []string{"/api/v1/budgets", "/api/v1/budgets/suggestions"} {
-		st, m := ro.get(p)
-		er := wantErr(t, st, m, 503, "alerts_not_configured")
-		if er["hint"] == nil || !strings.Contains(er["hint"].(string), "CLOUD0_ALERTS_CREDENTIALS") {
-			t.Fatalf("%s hint: %v", p, er["hint"])
-		}
+	if st, m := ro.get("/api/v1/budgets"); st != 200 {
+		t.Fatalf("read-only budgets: %d %v", st, m)
 	}
 }
+
+func TestAlertsChangesEndpoint(t *testing.T) {
+	ro := newRDEnv(t, false)
+	st, m := ro.get("/api/v1/alerts/changes")
+	if st != 200 {
+		t.Fatal(st, m)
+	}
+	wantKeys(t, "changes", m, "configured,repo,repo_url,automerge,missing,hint,open,recent,checked_at,error,generated_at")
+	if m["configured"] != false || len(list(t, m, "missing")) != 4 || !strings.Contains(m["hint"].(string), "CLOUD0_IAC_REPO") || len(list(t, m, "open")) != 0 {
+		t.Fatalf("unconfigured changes: %v", m)
+	}
+	e := newRDEnv(t, true)
+	at := rdNow
+	srv := e.withDeps(t, func(d *Deps) {
+		d.Alerts = &AlertsDeps{Writable: true, Changes: rdChanges{res: alerting.ChangesResult{Configured: true, Repo: "acme/infra", RepoURL: "https://github.com/acme/infra", Automerge: true,
+			Open:      []alerting.ChangeView{{Number: 4, Title: "cloud0: create alert policy", Status: alerting.ChangeMergeBlocked, Reason: "x is not a cloud0_* resource"}},
+			Recent:    []alerting.ChangeView{{Number: 3, Status: alerting.ChangeApplied, Resources: []string{"google_monitoring_alert_policy.cloud0_vm_cpu_high"}}},
+			CheckedAt: &at}}}
+	})
+	st, m = rdDo(t, srv.URL, "GET", "/api/v1/alerts/changes", "")
+	if st != 200 || m["configured"] != true || m["repo"] != "acme/infra" {
+		t.Fatal(st, m)
+	}
+	o := list(t, m, "open")[0].(map[string]any)
+	wantKeys(t, "change", o, "number,title,url,branch,status,reason,plan_summary,plan_url,checks_url,resources,created_at,updated_at,merged_at")
+	if o["status"] != "merge_blocked" || len(list(t, o, "resources")) != 0 {
+		t.Fatalf("open: %v", o)
+	}
+	if r := list(t, m, "recent")[0].(map[string]any); r["status"] != "applied" {
+		t.Fatalf("recent: %v", r)
+	}
+}
+
+type rdChanges struct{ res alerting.ChangesResult }
+
+func (r rdChanges) Changes(context.Context) (alerting.ChangesResult, error) { return r.res, nil }
+func (rdChanges) Kick()                                                     {}
 
 func TestAlertsReadSuggestionsGolden(t *testing.T) {
 	e := newRDEnv(t, true)

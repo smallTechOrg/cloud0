@@ -1,10 +1,10 @@
 import { expect, test } from '@playwright/test';
 
 // Alerts tab journey against the live binary (playwright.config.ts). It only
-// READS and PREVIEWS: Apply is verified present but NEVER clicked, so the
-// browser test cannot mutate real GCP.
+// READS and PREVIEWS: Open PR is verified present but NEVER clicked, so the
+// browser test opens no pull request (and cloud0 never writes to GCP anyway).
 
-test('Alerts tab: templates → install preview (diff/desired/gcloud) → routing → adopt banner', async ({ page }) => {
+test('Alerts tab: templates → install preview (diff/desired/gcloud) → routing → changes', async ({ page }) => {
   await page.goto('/');
   await expect(page.getByTestId('api-status')).toContainText('connected', { timeout: 15_000 });
 
@@ -12,8 +12,11 @@ test('Alerts tab: templates → install preview (diff/desired/gcloud) → routin
   const panel = page.getByTestId('alerts-panel');
   await expect(panel).toBeVisible();
 
-  // Status strip states the mode (writable or read-only).
-  await expect(page.getByTestId('alerts-mode')).toHaveText(/writable|read-only/, { timeout: 30_000 });
+  // Status strip states the mode (changes via PR or read-only).
+  await expect(page.getByTestId('alerts-mode')).toHaveText(/changes via PR|read-only/, { timeout: 30_000 });
+
+  // Changes section: cloud0 pull requests on the infra repo, or how to configure them.
+  await expect(page.getByTestId('changes-section')).toBeVisible();
 
   // Templates grid, grouped.
   await expect(page.getByTestId('templates-section')).toBeVisible();
@@ -25,12 +28,6 @@ test('Alerts tab: templates → install preview (diff/desired/gcloud) → routin
 
   // Policies table lists the existing policies (managed or not).
   await expect(page.getByTestId('policies-section')).toBeVisible();
-
-  // Adopt banner renders (list of known shapes or the explicit "none" line).
-  const adopt = page.getByTestId('adopt-banner');
-  await expect(adopt).toBeVisible();
-  await expect(adopt).toContainText('Adopt & fix');
-  await expect(page.getByTestId('adopt-budget-note')).toContainText('Budgets tab');
 
   // Routing editor renders with all three severities.
   const routing = page.getByTestId('routing-editor');

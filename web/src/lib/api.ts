@@ -4,13 +4,12 @@
 // "unreachable" and status 0 so components have one error shape to render.
 
 import type {
-  AdoptPreview,
-  AdoptRequest,
   DailyBy,
   DailyResponse,
   AlertHistoryResponse,
   AlertPreview,
   AlertsStatus,
+  ChangesResponse,
   ApplyRequest,
   ApplyResult,
   BudgetSuggestionsResponse,
@@ -304,16 +303,16 @@ export function putRouting(body: RoutingUpdate): Promise<RoutingResponse> {
 }
 
 /** Read-only: returns the exact JSON, gcloud command and diff; changes nothing in GCP. */
+export function getChanges(): Promise<ChangesResponse> {
+  return request<ChangesResponse>('/alerts/changes');
+}
+
 export function previewAlert(body: PreviewRequest): Promise<AlertPreview> {
   return request<AlertPreview>('/alerts/preview', jsonInit('POST', body));
 }
 
 export function applyAlert(body: ApplyRequest): Promise<ApplyResult> {
   return request<ApplyResult>('/alerts/apply', jsonInit('POST', body));
-}
-
-export function adoptPreview(body: AdoptRequest): Promise<AdoptPreview> {
-  return request<AdoptPreview>('/alerts/adopt/preview', jsonInit('POST', body));
 }
 
 export function getBudgets(): Promise<BudgetsResponse> {
