@@ -244,6 +244,7 @@ All variables are read by `internal/config`. `.env.example` lists exactly this t
 | `CLOUD0_IAC_DIR` | no | `gcp/{project}` | Terraform root of a project; `{project}` is replaced. |
 | `CLOUD0_IAC_AUTOMERGE` | no | `true` | cloud0 squash-merges its own safe pull requests. |
 | `CLOUD0_JOBS_AUDIENCE` / `CLOUD0_JOBS_INVOKERS` | no | unset | OIDC audience(s) (comma-separated) and allowed service-account emails of `/api/jobs/*` (Cloud Scheduler: `spend-check`, `refresh`). |
+| `CLOUD0_MCP_TOKEN` | no | unset | Bearer token(s), comma-separated, for the read-only MCP endpoint `POST /mcp` used by the Zer0 master agent (see `spec/mcp.md`). Unset/empty = endpoint disabled (always 401). The route bypasses the password gate but never the token check. Secret: generate with `openssl rand -hex 32`. |
 | `CLOUD0_SMOKE_WEEK` | no (tests only) | `2026-W42` | A known complete, non-empty week used by the smoke and e2e tests. |
 | `CLOUD0_E2E_PORT` | no (tests only) | `8097` | Port Playwright starts the binary on (so e2e never collides with a running dev server on `CLOUD0_PORT`). The Go live tests use an OS-assigned free port instead. |
 

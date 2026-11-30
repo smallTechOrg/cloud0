@@ -73,6 +73,7 @@ func NewHandler(deps Deps) http.Handler {
 	}
 	mux := http.NewServeMux()
 	registerRoutes(mux, deps)
+	mux.Handle(mcpPath, deps.mcpHandler())
 	mux.Handle("/", deps.UI)
 	var h http.Handler = mux
 	if deps.Config.Password != "" {
