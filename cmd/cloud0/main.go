@@ -297,7 +297,8 @@ func serve() int {
 		Alerts:      buildAlerts(ctx, cfg, st, logger, onClose),
 		Attribution: buildAttribution(ctx, cfg, logger, onClose),
 		Labeler:     buildLabeler(ctx, logger),
-		Jobs:        buildJobs(cfg, phase2.BigQuery, logger)}
+		Jobs:        buildJobs(cfg, phase2.BigQuery, logger),
+		CloudRun:    buildCloudRun(ctx, cfg, logger)}
 	srv := httpapi.New(deps)
 
 	ln, err := net.Listen("tcp", cfg.Addr())

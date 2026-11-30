@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test';
 // Budgets tab against the live binary (needs a billing account the service can
 // read). Never clicks Open PR: this spec opens no pull request.
 test('Budgets tab: unmanaged budget, suggestions with a basis, create form opens the preview drawer', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/#cost');
   await expect(page.getByTestId('api-status')).toContainText('connected', { timeout: 15_000 });
   await page.getByTestId('nav-tab-budgets').click();
   const panel = page.getByTestId('budgets-panel');

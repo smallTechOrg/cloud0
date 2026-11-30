@@ -35,6 +35,19 @@ Direct `go` commands need `GO111MODULE=on GOTOOLCHAIN=local` on this machine (`G
 
 Go dependencies are pinned to the newest releases whose `go.mod` accepts Go 1.23: `modernc.org/sqlite v1.39.0`, `github.com/pressly/goose/v3 v3.26.0`, `cloud.google.com/go/bigquery v1.70.0`, `github.com/joho/godotenv v1.5.1`. Frontend: `next 16.4.3`, `react 19.3.1`, `typescript 5.9.3`, `vitest 5.0.5`, `@playwright/test 1.64.1` (exact pins in `web/package.json`, lockfile committed).
 
+## Summary (home page)
+
+Opening cloud0 lands on **Summary** (`#summary`; every other tab keeps its own hash). It lists the major issues across `CLOUD0_GCP_PROJECTS`, most severe first, each with a one-line explanation, the key number and a link to the tab (or GCP console page) with the details; checks that pass are collapsed into a short OK list, so the page also works as a daily health checklist:
+
+- **Broken Cloud Run services and jobs**: services whose ready condition failed, jobs that cannot run (for example their container image was deleted) or whose latest execution failed. Read with the Cloud Run Admin API (`roles/run.viewer`), cached 3 minutes.
+- **Open alert incidents**, **alert coverage gaps** and **cloud0 changes stuck on the infra repo** (plan failed, not merged, apply failed).
+- **Spend increases** from the latest `POST /api/jobs/spend-check` run (runs are now stored; see *Spend increase alerts*).
+- **Budget vs forecast** for this month (cloud0 targets and fixed-amount GCP budgets).
+- **Unattributed cost** of the last settled week, with the top 3 unlabelled resources (shared cost, product `common` or `shared`, is fine).
+- **Cost data freshness** (warns when the last successful refresh is older than 36 h), **top errors this week** and **rightsizing savings**.
+
+A check whose source fails shows as *unknown* with the error; the others still load (`GET /api/v1/summary`, `spec/api.md → Summary`).
+
 ## 1. Configure
 
 ```sh
@@ -281,7 +294,7 @@ gcloud services enable billingbudgets.googleapis.com --project=<QUOTA_PROJECT>  
 
 ### Spend increase alerts (scheduled job)
 
-`POST /api/jobs/spend-check` compares settled spend with the previous period (day-on-day, week-on-week, month-to-date vs the same days of last month), per project and per service. For every increase above `threshold_pct` (default 20 %) and at least `min_amount`, it writes one WARNING log line with `jsonPayload.cloud0_event="spend_increase"`. Put a log-based alert on that to get notified. It honours `CLOUD0_SETTLE_HOURS`, so only settled data is compared. The endpoint is not behind `CLOUD0_PASSWORD`: it accepts only a Google OIDC token whose audience is one of `CLOUD0_JOBS_AUDIENCE` (comma-separated) and whose email is listed in `CLOUD0_JOBS_INVOKERS`. Run it daily with Cloud Scheduler:
+`POST /api/jobs/spend-check` compares settled spend with the previous period (day-on-day, week-on-week, month-to-date vs the same days of last month), per project and per service. For every increase above `threshold_pct` (default 20 %) and at least `min_amount`, it writes one WARNING log line with `jsonPayload.cloud0_event="spend_increase"`. Put a log-based alert on that to get notified. Each run is also stored, and the Summary page shows the latest run's breaches. It honours `CLOUD0_SETTLE_HOURS`, so only settled data is compared. The endpoint is not behind `CLOUD0_PASSWORD`: it accepts only a Google OIDC token whose audience is one of `CLOUD0_JOBS_AUDIENCE` (comma-separated) and whose email is listed in `CLOUD0_JOBS_INVOKERS`. Run it daily with Cloud Scheduler:
 
 ```sh
 gcloud scheduler jobs create http cloud0-spend-check \

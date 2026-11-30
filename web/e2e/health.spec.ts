@@ -18,7 +18,7 @@ test('API health reports the real embedded UI', async ({ request }) => {
 test('dashboard shell loads, connects to the API and renders the Cost tab with not-fetched rows and stub tabs', async ({ page, request }) => {
   const config = await (await request.get('/api/v1/config')).json();
 
-  await page.goto('/');
+  await page.goto('/#cost');
   await expect(page.locator('body')).toHaveAttribute('data-cloud0-ui', 'real');
   await expect(page.getByRole('heading', { level: 1, name: 'cloud0' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Cost' })).toHaveAttribute('href', '#cost');

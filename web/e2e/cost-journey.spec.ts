@@ -34,7 +34,7 @@ async function cellNet(cell: Locator): Promise<number> {
 }
 
 test('Phase 1 journey: refresh → table → inspector → drill-down → CSV → note → thresholds → stubs → run log', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/#cost');
   await expect(page.locator('body')).toHaveAttribute('data-cloud0-ui', 'real');
   await expect(page.getByTestId('api-status')).toContainText('connected', { timeout: 15_000 });
 

@@ -12,6 +12,7 @@ import (
 	"github.com/smallTechOrg/cloud0/internal/labeler"
 	"github.com/smallTechOrg/cloud0/internal/logging"
 	"github.com/smallTechOrg/cloud0/internal/refresh"
+	"github.com/smallTechOrg/cloud0/internal/runhealth"
 	"github.com/smallTechOrg/cloud0/internal/store"
 	"github.com/smallTechOrg/cloud0/internal/webui"
 )
@@ -46,6 +47,11 @@ type Deps struct {
 	// Jobs wires /api/jobs/* (Cloud Scheduler, Google OIDC auth, outside the
 	// password gate); nil or CLOUD0_JOBS_* unset answers 503 jobs_not_configured.
 	Jobs *JobsDeps
+	// CloudRun reports broken Cloud Run services and jobs for GET /summary;
+	// nil makes that check "unknown".
+	CloudRun runhealth.Source
+	// SummaryTimeout bounds each GET /summary check; 0 means summary.DefaultTimeout.
+	SummaryTimeout time.Duration
 }
 
 func (d Deps) now() time.Time {

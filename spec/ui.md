@@ -39,6 +39,7 @@ One page at `/`, served by the Go binary. Tabs are client-side (`#cost`, `#metri
 
 | Tab | Phase | Phase 1 content |
 |---|---|---|
+| Summary | 1 (real, home page) | First tab and the landing route (no hash or an unknown one). `GET /summary` checks: critical/warning/unknown cards most severe first (status badge, title, key number, one-line detail, up to 10 linked items, link to the tab with details), then the OK checks collapsed into a one-line-each checklist. |
 | Cost | 1 | real (below) |
 | Metrics | 2 | `StubPanel` — "Coming in Phase 2 — per-week block from Cloud Monitoring: VM CPU/Memory/Disk % (with 'no agent' gaps), Cloud SQL CPU/Mem/Disk %, Networking LB hours and egress GB, Cloud Run requests / CPU-s / GiB-s / egress, Cloud Storage ops and GB-month, Cloud Logging GB." |
 | Errors | 2 | `StubPanel` — "Coming in Phase 2 — 4xx/5xx per Cloud Run service from request counts, Error Reporting groups per service, load-balancer and nginx rows shown as gaps with fix hints until their logging is enabled." |

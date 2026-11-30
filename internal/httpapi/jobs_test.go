@@ -17,6 +17,8 @@ import (
 	"github.com/smallTechOrg/cloud0/internal/oidc"
 	"github.com/smallTechOrg/cloud0/internal/oidc/oidctest"
 	"github.com/smallTechOrg/cloud0/internal/spendcheck"
+	"github.com/smallTechOrg/cloud0/internal/store"
+	"github.com/smallTechOrg/cloud0/internal/testenv"
 )
 
 const (
@@ -233,5 +235,43 @@ func TestJobsRouting(t *testing.T) {
 	}
 	if !isJobPath("/api/jobs/spend-check") || isJobPath("/api/jobs/../v1/cost/table") || isJobPath("/api/jobsx") {
 		t.Error("isJobPath")
+	}
+}
+
+func TestSpendCheck_StoresTheRunForTheSummary(t *testing.T) {
+	env := newJobsEnv(t, jobsConfig(t, jobsAud, jobsInvoker), true)
+	st, err := store.Open(context.Background(), testenv.TempDB(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if _, err := st.Migrate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	env.h = NewHandler(Deps{
+		Config: jobsConfig(t, jobsAud, jobsInvoker), Store: st, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Now: func() time.Time { return jobsNow }, Jobs: &JobsDeps{Verifier: func() *oidc.Verifier {
+			v := oidc.NewGoogle(jobsAud)
+			v.JWKSURL = env.is.URL()
+			v.Now = func() time.Time { return jobsNow }
+			return v
+		}(), Fetcher: env.fetch, Stdout: env.stdout},
+		UI: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) }),
+	})
+	d := func(s string) time.Time { t, _ := time.Parse("2006-01-02", s); return t }
+	env.fetch.costs = []spendcheck.DailyCost{
+		{Date: d("2026-11-28"), Project: "project-a", Service: "Cloud Run", Net: 100},
+		{Date: d("2026-11-29"), Project: "project-a", Service: "Cloud Run", Net: 300},
+	}
+	if rec := env.post(env.token(nil), `{"threshold_pct": 50, "periods": ["day"]}`); rec.Code != http.StatusOK {
+		t.Fatalf("status %d %s", rec.Code, rec.Body)
+	}
+	run, err := store.LatestSpendCheckRun(context.Background(), st.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fs []spendcheck.Finding
+	if err := json.Unmarshal(run.Findings, &fs); err != nil || len(fs) != 2 || run.FindingCount != 2 || run.Caller != jobsInvoker || !run.RanAt.Equal(jobsNow) || run.ThresholdPct != 50 {
+		t.Fatalf("stored run = %+v findings %+v err %v", run, fs, err)
 	}
 }

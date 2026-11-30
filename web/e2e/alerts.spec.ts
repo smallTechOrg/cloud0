@@ -5,7 +5,7 @@ import { expect, test } from '@playwright/test';
 // browser test opens no pull request (and cloud0 never writes to GCP anyway).
 
 test('Alerts tab: templates → install preview (diff/desired/gcloud) → routing → changes', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/#cost');
   await expect(page.getByTestId('api-status')).toContainText('connected', { timeout: 15_000 });
 
   await page.getByTestId('nav-tab-alerts').click();

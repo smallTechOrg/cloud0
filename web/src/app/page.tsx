@@ -14,6 +14,7 @@ import type { AllocateMode } from '@/lib/attributionTypes';
 import { EmptyState } from '@/components/EmptyState';
 import IncidentsPanel from '@/components/IncidentsPanel';
 import RightsizingPanel from '@/components/RightsizingPanel';
+import SummaryPanel from '@/components/SummaryPanel';
 import TargetsPanel from '@/components/TargetsPanel';
 import ErrorsPanel from '@/components/ErrorsPanel';
 import LimitsPanel from '@/components/LimitsPanel';
@@ -44,7 +45,7 @@ import { CurrencyContext } from '@/lib/currency';
 import { buildCsv, csvFilename, downloadTextFile } from '@/lib/csv';
 import { FALLBACK_COLUMNS } from '@/lib/fallbackColumns';
 import { DEFAULT_CURRENCY, formatBytes, formatDurationMs, formatInteger, formatTimeZ } from '@/lib/format';
-import { tabById, tabFromHash, type TabId } from '@/lib/tabs';
+import { HOME_TAB, tabById, tabFromHash, type TabId } from '@/lib/tabs';
 import {
   SCOPE_ALL,
   type Annotation,
@@ -99,7 +100,7 @@ function sumRows(run: Run): number | null {
 
 export default function Page() {
   // ---- navigation ----------------------------------------------------------
-  const [tab, setTab] = useState<TabId>('cost');
+  const [tab, setTab] = useState<TabId>(HOME_TAB);
   const [dimension, setDimension] = useState<'service' | 'product' | 'environment'>('service');
   const [dimAllocate, setDimAllocate] = useState<AllocateMode | null>(null);
   useEffect(() => {
@@ -455,7 +456,9 @@ export default function Page() {
         <NavTabs active={tab} />
 
         <main className={styles.panel} id={tab} data-testid="active-panel" data-tab={tab}>
-          {tab === 'metrics' && week ? (
+          {tab === 'summary' ? (
+            <SummaryPanel refreshToken={tableVersion} />
+          ) : tab === 'metrics' && week ? (
             <MetricsPanel week={week} scope={scope} refreshToken={tableVersion} />
           ) : tab === 'errors' && week ? (
             <ErrorsPanel week={week} scope={scope} refreshToken={tableVersion} />

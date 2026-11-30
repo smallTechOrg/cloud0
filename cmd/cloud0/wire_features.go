@@ -19,6 +19,7 @@ import (
 	"github.com/smallTechOrg/cloud0/internal/iac/github"
 	"github.com/smallTechOrg/cloud0/internal/isoweek"
 	"github.com/smallTechOrg/cloud0/internal/labeler"
+	"github.com/smallTechOrg/cloud0/internal/runhealth"
 	"github.com/smallTechOrg/cloud0/internal/store"
 )
 
@@ -189,4 +190,19 @@ func buildLabeler(ctx context.Context, logger *slog.Logger) labeler.Client {
 	}
 	logger.Info("labels.ready", slog.Bool("writable", true))
 	return c
+}
+
+// runHealthTTL is how long GET /summary reuses one Cloud Run scan.
+const runHealthTTL = 3 * time.Minute
+
+// buildCloudRun wires the broken-Cloud-Run check of GET /summary: reads only,
+// with the server's credentials (roles/run.viewer). A client that cannot be
+// built leaves that check "unknown".
+func buildCloudRun(ctx context.Context, cfg config.Config, logger *slog.Logger) runhealth.Source {
+	c, err := runhealth.New(ctx, cfg.Projects)
+	if err != nil {
+		logger.Error("cloudrun.client", slog.String("error", err.Error()))
+		return nil
+	}
+	return runhealth.NewCached(c, runHealthTTL)
 }

@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 
 // Read-only checks against the live binary: never edits or saves targets.
 test('Targets tab: account row, product rows or the add-rules empty state, estimates note', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/#cost');
   await expect(page.getByTestId('api-status')).toContainText('connected', { timeout: 15_000 });
   await page.getByTestId('nav-tab-targets').click();
   const panel = page.getByTestId('targets-panel');
@@ -24,7 +24,7 @@ test('Targets tab: account row, product rows or the add-rules empty state, estim
 });
 
 test('Cost tab product view (when the toggle is wired): groups, reconciliation, shared last', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/#cost');
   await expect(page.getByTestId('api-status')).toContainText('connected', { timeout: 15_000 });
   const toggle = page.getByTestId('cost-dimension-toggle');
   test.skip((await toggle.count()) === 0, 'cost-dimension-toggle is not mounted yet');
