@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   getAlertsStatus,
+  getChanges,
   getChannels,
   getCoverage,
   getPolicies,
@@ -8,21 +9,13 @@ import {
   getTemplates,
   toApiError,
 } from '@/lib/api';
-import {
-  NOT_CONFIGURED_TEXT,
-  buildChannelDraft,
-  channelWarningLines,
-  creatableDescriptors,
-  groupTemplates,
-  installedPolicies,
-  slackGuidance,
-  verificationLabel,
-} from '@/lib/alertsFormat';
+import { CHANNELS_READ_ONLY_TEXT, channelWarningLines, groupTemplates, installedPolicies, verificationLabel, writesText } from '@/lib/alertsFormat';
 import type {
   AlertChannel,
+  AlertPreview,
   AlertsStatus,
   ApplyResult,
-  ChannelDescriptor,
+  ChangesResponse,
   ChannelsResponse,
   CoverageResponse,
   PoliciesResponse,
@@ -30,7 +23,7 @@ import type {
   RoutingResponse,
   TemplatesResponse,
 } from '@/lib/types';
-import AdoptBanner, { type DrawerSpec } from './AdoptBanner';
+import { ChangesView } from './ChangesSection';
 import { EmptyState } from './EmptyState';
 import { ErrorBanner, bannerFromError, type BannerData } from './ErrorBanner';
 import PolicyTable from './PolicyTable';
@@ -38,6 +31,18 @@ import PreviewApplyDrawer from './PreviewApplyDrawer';
 import RoutingEditor from './RoutingEditor';
 import TemplateCard from './TemplateCard';
 import styles from './AlertsPanel.module.css';
+
+/** What the panel opens in PreviewApplyDrawer. */
+export interface DrawerSpec {
+  title?: string;
+  request?: PreviewRequest;
+  initialPreview?: AlertPreview;
+  loadPreview?: () => Promise<AlertPreview>;
+  onApplied?: (r: ApplyResult) => void;
+}
+
+/** How often the Changes section re-reads GET /alerts/changes while mounted. */
+const CHANGES_POLL_MS = 60_000;
 
 interface Source<T> {
   data: T | null;
@@ -84,16 +89,20 @@ export function StatusStrip({
       ) : (
         <>
           <span className={`${styles.chip} ${writable ? styles.managed : styles.unmanaged}`} data-testid="alerts-mode" data-writable={writable}>
-            {writable ? 'writable' : 'read-only'}
+            {writable ? 'changes via PR' : 'read-only'}
           </span>
           <span className={styles.muted}>
             {status.projects.length} project{status.projects.length === 1 ? '' : 's'}: {status.projects.join(', ') || 'none configured'}
           </span>
           {!writable ? (
             <span className={styles.warnText} data-testid="alerts-readonly-note">
-              Read-only: {NOT_CONFIGURED_TEXT}
+              {writesText(status)} cloud0 never writes alerting config to Google Cloud directly.
             </span>
-          ) : null}
+          ) : (
+            <span className={styles.muted} data-testid="alerts-writes-note">
+              {writesText(status)}
+            </span>
+          )}
         </>
       )}
       {warnings.map((w) => (
@@ -110,52 +119,18 @@ export function StatusStrip({
   );
 }
 
-export function ChannelsSection({
-  data,
-  onPreview,
-}: {
-  data: ChannelsResponse;
-  onPreview: (req: PreviewRequest) => void;
-}) {
-  const creatable = creatableDescriptors(data.descriptors);
-  const projects = Array.from(new Set(data.channels.map((c) => c.project)));
-  const [adding, setAdding] = useState(false);
-  const [type, setType] = useState<string>(creatable[0]?.type ?? '');
-  const [project, setProject] = useState<string>(projects[0] ?? '');
-  const [name, setName] = useState('');
-  const [values, setValues] = useState<Record<string, string>>({});
-  const [error, setError] = useState<string | null>(null);
-  const descriptor: ChannelDescriptor | undefined = creatable.find((d) => d.type === type);
-  const slack = slackGuidance(data.descriptors);
-
-  function submit() {
-    if (!descriptor) {
-      setError('Pick a channel type.');
-      return;
-    }
-    if (project === '') {
-      setError('Project is required (no existing channel to infer it from; set CLOUD0_GCP_PROJECTS).');
-      return;
-    }
-    const built = buildChannelDraft(project, descriptor, name, values);
-    if (!built.ok) {
-      setError(built.error);
-      return;
-    }
-    setError(null);
-    onPreview({ kind: 'channel', action: 'create', target: '', project, params: built.value });
-  }
-
+/** Notification channels, read-only: they can carry secrets that must not enter the infra repo. */
+export function ChannelsSection({ data }: { data: ChannelsResponse }) {
   return (
     <section className={styles.section} aria-labelledby="channels-h" data-testid="channels-section">
       <div className={styles.sectionHead}>
         <h3 id="channels-h" className={styles.h3}>
           Notification channels
         </h3>
-        <button type="button" className={styles.secondary} data-testid="channel-add" onClick={() => setAdding((v) => !v)} aria-expanded={adding}>
-          {adding ? 'Close' : 'Add channel'}
-        </button>
       </div>
+      <p className={styles.muted} data-testid="channels-read-only">
+        {CHANNELS_READ_ONLY_TEXT}
+      </p>
       {data.channels.length === 0 ? (
         <p className={styles.muted} data-testid="channels-empty">
           No notification channels. Alerts created now would notify nobody.
@@ -173,97 +148,10 @@ export function ChannelsSection({
                   {w}
                 </div>
               ))}
-              <button
-                type="button"
-                className={`${styles.link} ${styles.dangerLink}`}
-                onClick={() => onPreview({ kind: 'channel', action: 'delete', target: c.name, project: c.project })}
-              >
-                Delete…
-              </button>
             </li>
           ))}
         </ul>
       )}
-      {slack ? (
-        <p className={styles.muted} data-testid="channels-slack-hint">
-          Slack: {slack}
-        </p>
-      ) : null}
-      {adding ? (
-        <form
-          className={styles.form}
-          data-testid="channel-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            submit();
-          }}
-        >
-          {creatable.length === 0 ? (
-            <p className={styles.muted}>No channel types can be created from here; create one in Cloud Console → Monitoring → Notification channels.</p>
-          ) : (
-            <>
-              <label className={styles.field}>
-                <span>Type</span>
-                <select
-                  data-testid="channel-type"
-                  value={type}
-                  onChange={(e) => {
-                    setType(e.target.value);
-                    setValues({});
-                  }}
-                >
-                  {creatable.map((d) => (
-                    <option key={d.type} value={d.type}>
-                      {d.display_name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {projects.length > 1 ? (
-                <label className={styles.field}>
-                  <span>Project</span>
-                  <select value={project} onChange={(e) => setProject(e.target.value)}>
-                    {projects.map((p) => (
-                      <option key={p}>{p}</option>
-                    ))}
-                  </select>
-                </label>
-              ) : null}
-              <label className={styles.field}>
-                <span>Display name</span>
-                <input data-testid="channel-name" value={name} onChange={(e) => setName(e.target.value)} />
-              </label>
-              {descriptor?.hint ? <p className={styles.muted}>{descriptor.hint}</p> : null}
-              {descriptor?.labels.map((l) => (
-                <label key={l.key} className={styles.field}>
-                  <span>
-                    {l.description || l.key}
-                    {l.required ? ' *' : ''}
-                    {l.sensitive ? <span className={styles.muted}> (secret: sent to Google only, never stored by cloud0)</span> : null}
-                  </span>
-                  <input
-                    type={l.sensitive ? 'password' : 'text'}
-                    autoComplete="off"
-                    data-testid={`channel-label-${l.key}`}
-                    value={values[l.key] ?? ''}
-                    onChange={(e) => setValues((v) => ({ ...v, [l.key]: e.target.value }))}
-                  />
-                </label>
-              ))}
-              {error ? (
-                <p className={styles.error} role="alert" data-testid="channel-form-error">
-                  {error}
-                </p>
-              ) : null}
-              <div className={styles.cardFoot}>
-                <button type="submit" className={styles.primary} data-testid="channel-preview">
-                  Preview change
-                </button>
-              </div>
-            </>
-          )}
-        </form>
-      ) : null}
     </section>
   );
 }
@@ -294,11 +182,17 @@ export default function AlertsPanel({ refreshToken }: Props) {
   const templates = useSource('alerts-templates', 'Templates', getTemplates, token);
   const routing = useSource('alerts-routing', 'Routing', getRouting, token);
   const coverage = useSource('alerts-coverage', 'Coverage', getCoverage, token);
+  const [poll, setPoll] = useState(0);
+  const changes = useSource('alerts-changes', 'Changes', getChanges, token * 1000 + poll);
+  useEffect(() => {
+    const id = window.setInterval(() => setPoll((n) => n + 1), CHANGES_POLL_MS);
+    return () => window.clearInterval(id);
+  }, []);
   const [drawer, setDrawer] = useState<DrawerSpec | null>(null);
   const [dismissed, setDismissed] = useState<string[]>([]);
 
   const writable = status.data?.alerts_configured === true;
-  const readOnlyReason = status.data !== null && !writable ? 'Read-only: CLOUD0_ALERTS_CREDENTIALS is not set, so changes can be previewed but not applied.' : undefined;
+  const readOnlyReason = status.data !== null && !writable ? `${writesText(status.data)} Changes can be previewed but no pull request can be opened.` : undefined;
 
   const openPreview = useCallback((req: PreviewRequest) => setDrawer({ request: req }), []);
   const onApplied = useCallback(
@@ -309,7 +203,7 @@ export default function AlertsPanel({ refreshToken }: Props) {
     [drawer],
   );
 
-  const banners = [status, channels, policies, templates, routing, coverage]
+  const banners = [status, channels, policies, templates, routing, coverage, changes]
     .map((s) => s.banner)
     .filter((b): b is BannerData => b !== null && !dismissed.includes(b.key));
   const policyList = policies.data?.policies ?? [];
@@ -321,9 +215,8 @@ export default function AlertsPanel({ refreshToken }: Props) {
       {banners.map((b) => (
         <ErrorBanner key={b.key} banner={b} onDismiss={(k) => setDismissed((d) => [...d, k])} />
       ))}
+      <ChangesView data={changes.data as ChangesResponse | null} loading={changes.loading} />
       {coverage.data ? <CoverageHints data={coverage.data} /> : null}
-
-      {policies.data ? <AdoptBanner policies={policyList} onReview={setDrawer} /> : policies.loading ? <div className={styles.skeleton} aria-busy="true" aria-label="loading policies" /> : null}
 
       <section className={styles.section} aria-labelledby="templates-h" data-testid="templates-section">
         <h3 id="templates-h" className={styles.h3}>
@@ -360,7 +253,9 @@ export default function AlertsPanel({ refreshToken }: Props) {
 
       {policies.data ? (
         <PolicyTable policies={policyList} onPreview={openPreview} />
-      ) : policies.loading ? null : (
+      ) : policies.loading ? (
+        <div className={styles.skeleton} aria-busy="true" aria-label="loading policies" />
+      ) : (
         <EmptyState title="Policies unavailable" testId="policies-unavailable">
           The alert policies could not be loaded (see the banner above).
         </EmptyState>
@@ -372,7 +267,7 @@ export default function AlertsPanel({ refreshToken }: Props) {
         <div className={styles.skeleton} aria-busy="true" aria-label="loading routing" />
       ) : null}
 
-      {channels.data ? <ChannelsSection data={channels.data} onPreview={openPreview} /> : null}
+      {channels.data ? <ChannelsSection data={channels.data} /> : null}
 
       {drawer ? (
         <PreviewApplyDrawer

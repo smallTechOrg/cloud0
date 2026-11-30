@@ -1,0 +1,18 @@
+{
+  "displayName": "api health",
+  "monitoredResource": {
+    "type": "uptime_url",
+    "labels": {"host": "api.example.com", "project_id": "proj-a"}
+  },
+  "httpCheck": {
+    "requestMethod": "GET",
+    "useSsl": true,
+    "validateSsl": true,
+    "path": "/health",
+    "port": 443
+  },
+  "period": "60s",
+  "timeout": "10s",
+  "contentMatchers": [{"content": "ok", "matcher": "CONTAINS_STRING"}],
+  "userLabels": {"managed-by": "cloud0"}
+}

@@ -1,14 +1,14 @@
 # Capability: Alert policies, templates, uptime checks, channels, snoozes (Alerts feature, real)
 
 ## What It Does
-Manages Cloud Monitoring alerting from the dashboard: 13 templates (one policy per template per project, written to cover every resource of the type incl. future ones), uptime checks, notification channels with severity routing, snoozes, coverage analysis, adoption of the four existing unmanaged policies. Every change is Preview → Apply.
+Manages Cloud Monitoring alerting from the dashboard: 13 templates (one policy per template per project, written to cover every resource of the type incl. future ones), uptime checks, notification channels with severity routing, snoozes, coverage analysis, Every change is Preview → Apply, and Apply opens a pull request on the Terraform infra repo (cloud0 never writes alerting config to GCP; amended 2026-12-01). Unmanaged policies are read-only ("defined in the infra repo"); channels and snoozes are read-only.
 
 ## Inputs
 | Input | Type | Source | Required |
 |---|---|---|---|
 | Projects | `CLOUD0_GCP_PROJECTS` | env | yes |
 | Reader credentials | existing `cloud0-reader` | env | reads |
-| Alerts credentials | `CLOUD0_ALERTS_CREDENTIALS` (`alertPolicyEditor`, `notificationChannelEditor`, `uptimeCheckConfigEditor`, `snoozeEditor`, viewer) | env | apply |
+| Infra repo (GitHub App) | `CLOUD0_IAC_REPO`, `CLOUD0_GITHUB_APP_ID`, `CLOUD0_GITHUB_APP_INSTALLATION_ID`, `CLOUD0_GITHUB_APP_KEY_FILE` | env | apply = one pull request on the Terraform infra repo; cloud0 never writes alerting config to GCP |
 | Template params, uptime drafts, snooze drafts, routing | `spec/api.md → Alerts additions` | user | edits |
 
 ## Outputs
@@ -20,13 +20,14 @@ Manages Cloud Monitoring alerting from the dashboard: 13 templates (one policy p
 ## External Calls
 | System | Operation | On Failure |
 |---|---|---|
-| Monitoring v3 `AlertPolicyService`, `NotificationChannelService` (+descriptors), `UptimeCheckService`, `SnoozeService` | list/get/create/update/delete | envelope per `spec/api.md` (`permission_denied` with role hint, `upstream_error`, `api_disabled`) |
+| Monitoring v3 `AlertPolicyService`, `NotificationChannelService` (+descriptors), `UptimeCheckService`, `SnoozeService` | list/get (reads only) | envelope per `spec/api.md` (`permission_denied` with role hint, `upstream_error`, `api_disabled`) |
+| GitHub REST (GitHub App installation token) on `CLOUD0_IAC_REPO` | contents, git data (one commit per change), pulls, check runs, statuses, issue comments, merge, delete branch | `permission_denied` (App not installed / missing permission) or `upstream_error`; nothing is proposed |
 
 ## Business Rules
-- Package `internal/alerting` is the contract: `Builder` is pure; `PolicyClient`/`ChannelClient`/`UptimeClient`/`SnoozeClient` are the only GCP code; the writing client uses ONLY alerts credentials, reader code is unchanged.
+- Package `internal/alerting` is the contract: `Builder` is pure; `PolicyClient`/`ChannelClient`/`UptimeClient`/`SnoozeClient` are the only GCP code; they only read. Writes go through `internal/iac` (one pull request per apply; files from `internal/iac/tfconv`; `iac.Tracker` auto-merges safe plans).
 - No apply without a preview token (10 min TTL; hash of target + desired + live state); changed live state → 409 `preview_stale`; token single use. Deletes need `confirm_delete`.
-- Managed = labels `managed-by=cloud0`, `cloud0-template=<id>` (+ `cloud0-instance`). Templates never touch unmanaged resources; unmanaged ones change only by an explicit target.
-- Adopt & fix: create the managed replacement (preview → apply), then offer to DISABLE the old policy (separate preview/apply); never delete automatically. Shapes: Zero-Backend CPU Spike → `vm_cpu_high`; High memory load (85 %, actually duration 0 s) → `vm_memory_high` 15 min; the two uptime policies → `uptime_down` warning 10 min + critical 2 h.
+- Managed = labels `managed-by=cloud0`, `cloud0-template=<id>` (+ `cloud0-instance`). Templates never touch unmanaged resources, and cloud0 never changes them (409 `read_only`).
+- Adopt is retired (409 `read_only`): unmanaged policies are defined in the infra repo (or by hand) and changed there. `adopt_shape` is still detected for information.
 - `run_error_logged` is a log-match alert titled "Application error logged" (no Monitoring condition for "new error group"); 4xx never alerts by default; `run_401_403_spike` is created disabled.
 - Memory/disk use Ops Agent metrics and skip VMs without the agent: coverage surfaces "install the Ops Agent". Cloud SQL memory on shared-core tiers is skipped with a hint.
 - Email channel verification is checked and warned about; webhook/Slack secrets are passed through to GCP only, never stored or logged. Slack needing console OAuth is stated in the UI; the user picks an existing channel.

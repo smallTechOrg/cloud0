@@ -1,0 +1,24 @@
+{
+  "name": "projects/proj-a/alertPolicies/333",
+  "displayName": "cloud0: VM CPU high",
+  "combiner": "OR",
+  "enabled": false,
+  "severity": "WARNING",
+  "creationRecord": {"mutateTime": "2026-10-27T09:00:00Z", "mutatedBy": "someone@example.com"},
+  "mutationRecord": {"mutateTime": "2026-10-28T09:00:00Z", "mutatedBy": "someone@example.com"},
+  "notificationChannels": ["projects/proj-a/notificationChannels/111"],
+  "userLabels": {"managed-by": "cloud0", "cloud0-template": "vm_cpu_high"},
+  "conditions": [{
+    "name": "projects/proj-a/alertPolicies/333/conditions/444",
+    "displayName": "CPU > 80% for ${duration}",
+    "conditionThreshold": {
+      "filter": "metric.type=\"compute.googleapis.com/instance/cpu/utilization\" AND resource.type=\"gce_instance\"",
+      "comparison": "COMPARISON_GT",
+      "thresholdValue": 0.8,
+      "duration": "300s",
+      "trigger": {"count": 1},
+      "aggregations": [{"alignmentPeriod": "60s", "perSeriesAligner": "ALIGN_MEAN"}]
+    }
+  }],
+  "documentation": {"content": "Value is %{value}; see ${link}.", "mimeType": "text/markdown"}
+}

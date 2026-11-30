@@ -1,0 +1,49 @@
+{
+  "//": "Managed by cloud0. Edit through cloud0 or by hand; cloud0 rewrites this file on its next change.",
+  "resource": {
+    "google_monitoring_alert_policy": {
+      "cloud0_vm_cpu_high": {
+        "combiner": "OR",
+        "conditions": [
+          {
+            "condition_threshold": {
+              "aggregations": [
+                {
+                  "alignment_period": "60s",
+                  "cross_series_reducer": "REDUCE_NONE",
+                  "group_by_fields": [
+                    "resource.label.instance_id"
+                  ],
+                  "per_series_aligner": "ALIGN_MEAN"
+                }
+              ],
+              "comparison": "COMPARISON_GT",
+              "duration": "300s",
+              "filter": "metric.type=\"compute.googleapis.com/instance/cpu/utilization\" AND resource.type=\"gce_instance\"",
+              "threshold_value": 0.8,
+              "trigger": {
+                "count": 1
+              }
+            },
+            "display_name": "VM CPU high above 80%"
+          }
+        ],
+        "display_name": "cloud0: VM CPU high",
+        "documentation": {
+          "content": "**VM CPU high** on VM `$${resource.label.instance_id}` (project `$${project}`): CPU above 80% for 300 s.\n\nWhat to check first:\n\n1. Open the VM in Compute Engine > Observability and look at the CPU graph.\n2. SSH in and run `top` / `htop` to find the busy process.\n3. Check for a recent deploy, runaway job or traffic spike; resize the VM if the load is legitimate.\n",
+          "mime_type": "text/markdown",
+          "subject": "VM CPU high: $${resource.label.instance_id}"
+        },
+        "enabled": true,
+        "notification_channels": [
+          "projects/proj-a/notificationChannels/111"
+        ],
+        "severity": "WARNING",
+        "user_labels": {
+          "cloud0-template": "vm_cpu_high",
+          "managed-by": "cloud0"
+        }
+      }
+    }
+  }
+}

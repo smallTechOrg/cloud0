@@ -31,7 +31,7 @@ export interface PreviewApplyViewProps {
   applying: boolean;
   confirm: boolean;
   copied?: boolean;
-  /** When set, Apply is disabled and this explains why (read-only mode). */
+  /** When set, Open PR is disabled and this explains why (read-only mode). */
   applyDisabledReason?: string;
   title?: string;
   onConfirm: (v: boolean) => void;
@@ -60,8 +60,14 @@ function ErrorBlock({ error, onRepreview }: { error: DrawerError; onRepreview: (
         </>
       ) : error.cls === 'not_configured' ? (
         <>
-          <strong>Alerts write access is not configured.</strong>
+          <strong>Opening pull requests on the infra repo is not configured.</strong>
           <div data-testid="preview-not-configured">{NOT_CONFIGURED_TEXT}</div>
+          {error.hint ? <div className={styles.hint}>{error.hint}</div> : null}
+        </>
+      ) : error.cls === 'read_only' ? (
+        <>
+          <strong>Read-only in cloud0.</strong>
+          <div data-testid="preview-read-only">{error.message}</div>
           {error.hint ? <div className={styles.hint}>{error.hint}</div> : null}
         </>
       ) : error.cls === 'permission' ? (
@@ -120,8 +126,31 @@ export function PreviewApplyView(props: PreviewApplyViewProps) {
 
         {phase === 'applied' && result ? (
           <div className={styles.success} role="status" data-testid="preview-success">
-            <strong>Applied.</strong> {result.action} {result.kind.replace('_', ' ')}
+            <strong>Pull request opened.</strong> {result.action} {result.kind.replace('_', ' ')}
             {result.target ? <code className={styles.target}>{result.target}</code> : null}
+            <div>Nothing has changed in Google Cloud yet: the infra repo&apos;s CI plans the pull request and applies it after merge. Follow it under Changes.</div>
+            {result.pr_url ? (
+              <div>
+                <a href={result.pr_url} target="_blank" rel="noreferrer" data-testid="preview-pr-link">
+                  #{result.pr_number ?? ''}
+                </a>
+                {result.branch ? (
+                  <>
+                    {' '}
+                    on branch <code>{result.branch}</code>
+                  </>
+                ) : null}
+              </div>
+            ) : null}
+            {(result.files ?? []).length > 0 ? (
+              <ul data-testid="preview-pr-files">
+                {(result.files ?? []).map((f) => (
+                  <li key={f.path}>
+                    <code>{f.path}</code> ({f.action})
+                  </li>
+                ))}
+              </ul>
+            ) : null}
             <div>
               Recorded in change history as <strong data-testid="preview-history-id">#{result.change_history_id}</strong> · {formatTimestamp(result.applied_at)}
             </div>
@@ -136,7 +165,8 @@ export function PreviewApplyView(props: PreviewApplyViewProps) {
         {phase === 'preview' && preview ? (
           <>
             <p className={styles.lede}>
-              Nothing changes in Google Cloud until you press Apply. Target: <code>{preview.target || '(new resource)'}</code>
+              Nothing changes in Google Cloud: Open PR proposes this change as a pull request on the infra repo; its CI plans it and applies it after
+              merge. Target: <code>{preview.target || '(new resource)'}</code>
             </p>
 
             {preview.warnings.length > 0 ? (
@@ -193,8 +223,31 @@ export function PreviewApplyView(props: PreviewApplyViewProps) {
               </pre>
             </section>
 
+            <section aria-label="Infra repo files">
+              <h3 className={styles.h3}>Infra repo files</h3>
+              {(preview.iac_files ?? []).length === 0 ? (
+                <p className={styles.muted} data-testid="preview-iac-none">
+                  The files are computed when the pull request is opened (the infra repo is not configured or could not be read).
+                </p>
+              ) : (
+                <ul className={styles.changes} data-testid="preview-iac-files">
+                  {(preview.iac_files ?? []).map((f) => (
+                    <li key={f.path} data-action={f.action}>
+                      <span className={styles.op}>{f.action}</span> <code>{f.path}</code>
+                      {f.action !== 'delete' ? (
+                        <details>
+                          <summary>Terraform JSON</summary>
+                          <pre className={styles.pre}>{f.content}</pre>
+                        </details>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
             <section aria-label="gcloud command">
-              <h3 className={styles.h3}>Equivalent gcloud command</h3>
+              <h3 className={styles.h3}>Equivalent gcloud command (reference only)</h3>
               <pre className={styles.pre} data-testid="preview-gcloud">
                 {preview.gcloud}
               </pre>
@@ -208,7 +261,7 @@ export function PreviewApplyView(props: PreviewApplyViewProps) {
             {needsConfirm ? (
               <label className={styles.confirm}>
                 <input type="checkbox" data-testid="preview-confirm" checked={confirm} onChange={(e) => props.onConfirm(e.target.checked)} />
-                <span>I understand this permanently deletes the resource.</span>
+                <span>I understand this permanently deletes the resource once the pull request is merged.</span>
               </label>
             ) : null}
 
@@ -230,7 +283,7 @@ export function PreviewApplyView(props: PreviewApplyViewProps) {
             disabled={applyBlocked}
             onClick={props.onApply}
           >
-            {applying ? 'Applying…' : needsConfirm ? 'Apply delete' : 'Apply'}
+            {applying ? 'Opening PR…' : needsConfirm ? 'Open PR to delete' : 'Open PR'}
           </button>
         ) : null}
         <button type="button" className={styles.secondary} data-testid="preview-done" onClick={props.onClose} disabled={applying}>
@@ -245,9 +298,9 @@ export interface PreviewApplyDrawerProps {
   request: PreviewRequest | null;
   onClose: () => void;
   onApplied: (r: ApplyResult) => void;
-  /** Already-fetched preview (e.g. from adopt/preview); shown without a new call. */
+  /** Already-fetched preview; shown without a new call. */
   initialPreview?: AlertPreview | null;
-  /** Replaces previewAlert(request) for (re)previews, e.g. adopt previews. */
+  /** Replaces previewAlert(request) for (re)previews. */
   loadPreview?: () => Promise<AlertPreview>;
   applyDisabledReason?: string;
   title?: string;

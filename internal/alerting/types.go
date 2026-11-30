@@ -112,7 +112,7 @@ const (
 
 // Sentinels the HTTP layer maps with CodeFor.
 var (
-	ErrNotConfigured    = errors.New("alerting: CLOUD0_ALERTS_CREDENTIALS not set")
+	ErrNotConfigured    = errors.New("alerting: writes go through the infra repo, which is not configured")
 	ErrPreviewStale     = errors.New("alerting: preview is stale or unknown")
 	ErrInvalidParams    = errors.New("alerting: invalid params")
 	ErrPermissionDenied = errors.New("alerting: permission denied")
@@ -130,6 +130,8 @@ func CodeFor(err error) (status int, code string) {
 		return http.StatusServiceUnavailable, "alerts_not_configured"
 	case errors.Is(err, ErrPreviewStale):
 		return http.StatusConflict, "preview_stale"
+	case errors.Is(err, ErrReadOnly):
+		return http.StatusConflict, "read_only"
 	case errors.Is(err, ErrInvalidParams):
 		return http.StatusBadRequest, "invalid_params"
 	case errors.Is(err, ErrPermissionDenied):
@@ -330,6 +332,9 @@ type Preview struct {
 	Gcloud          string          `json:"gcloud"`
 	Warnings        []string        `json:"warnings"`
 	RequiresConfirm bool            `json:"requires_confirm"` // delete: apply needs confirm_delete=true
+	// IaCFiles are the infra-repo files Apply would write (best effort: [] when
+	// the repo is not configured or could not be read at preview time).
+	IaCFiles []IaCFile `json:"iac_files"`
 }
 
 // ApplyRequest is the body of POST /alerts/apply.
@@ -338,16 +343,22 @@ type ApplyRequest struct {
 	ConfirmDelete bool   `json:"confirm_delete,omitempty"`
 }
 
-// ApplyResult is the response of POST /alerts/apply.
+// ApplyResult is the response of POST /alerts/apply. Nothing changes in GCP:
+// the change is proposed as one pull request on the infra repo.
 type ApplyResult struct {
 	OK              bool            `json:"ok"`
 	Kind            string          `json:"kind"`
 	Action          string          `json:"action"`
-	Target          string          `json:"target"`   // resulting resource name
-	Resource        json.RawMessage `json:"resource"` // resulting resource (null after delete)
+	Target          string          `json:"target"`   // the resource name ("" for a create)
+	Resource        json.RawMessage `json:"resource"` // desired resource (null for delete)
 	ChangeHistoryID int64           `json:"change_history_id"`
-	AppliedAt       time.Time       `json:"applied_at"`
+	AppliedAt       time.Time       `json:"applied_at"` // when the PR was opened
 	Warnings        []string        `json:"warnings"`
+	Status          string          `json:"status"` // "proposed"
+	PRURL           string          `json:"pr_url"`
+	PRNumber        int             `json:"pr_number"`
+	Branch          string          `json:"branch"`
+	Files           []IaCFile       `json:"files"`
 }
 
 // AdoptRequest is the body of POST /alerts/adopt/preview.
@@ -587,7 +598,8 @@ type Builder interface {
 	Gcloud(project, name string, policy json.RawMessage) string
 }
 
-// PolicyClient reads/writes alert policies (writes need alerts credentials).
+// PolicyClient reads/writes alert policies. The engine only reads through it:
+// writes go through the infra repo (IaCRepo).
 type PolicyClient interface {
 	List(ctx context.Context, project string) ([]PolicyView, error)
 	Get(ctx context.Context, name string) (PolicyView, error)

@@ -1,6 +1,7 @@
 import { basisText } from '@/lib/budgetsFormat';
 import { formatMoney } from '@/lib/format';
 import type { BudgetSuggestion } from '@/lib/types';
+import { WRITE_HINT } from './BudgetCard';
 import styles from './BudgetsPanel.module.css';
 
 export interface SuggestionListProps {
@@ -54,7 +55,7 @@ export function SuggestionList({ suggestions, currency, canWrite, onCreate }: Su
                     className={styles.btn}
                     data-testid="suggestion-create"
                     disabled={!canWrite}
-                    title={canWrite ? undefined : 'Set CLOUD0_ALERTS_CREDENTIALS and restart to enable changes — see README → Alerts setup.'}
+                    title={canWrite ? undefined : WRITE_HINT}
                     onClick={() => onCreate(s)}
                   >
                     Create

@@ -3,7 +3,6 @@
 // production code paths.
 
 import type {
-  AdoptPreview,
   AlertHistoryResponse,
   AlertPreview,
   AlertsStatus,
@@ -11,6 +10,7 @@ import type {
   BudgetSuggestionsResponse,
   BudgetsResponse,
   ChangeHistoryResponse,
+  ChangesResponse,
   ChannelsResponse,
   CoverageResponse,
   IncidentsResponse,
@@ -28,6 +28,16 @@ export const alertsStatusFixture: AlertsStatus = {
   alerts_configured: true,
   billing_account_configured: true,
   projects: ['proj-a'],
+  writes: {
+    mode: 'iac_pull_request',
+    configured: true,
+    repo: 'acme/infra',
+    branch: 'main',
+    dir: 'gcp/{project}',
+    automerge: true,
+    missing: [],
+    hint: '',
+  },
   generated_at: '2026-10-27T09:00:00Z',
 };
 
@@ -143,32 +153,75 @@ export const previewFixture: AlertPreview = {
   gcloud: 'gcloud alpha monitoring policies create --project=proj-a --policy-from-file=policy.json',
   warnings: [],
   requires_confirm: false,
+  iac_files: [
+    {
+      path: 'gcp/proj-a/cloud0_policy_vm_cpu_high.tf.json',
+      action: 'create',
+      content: '{\n  "resource": {\n    "google_monitoring_alert_policy": {\n      "cloud0_vm_cpu_high": {\n        "display_name": "cloud0: VM CPU high"\n      }\n    }\n  }\n}\n',
+    },
+  ],
 };
 
 export const applyFixture: ApplyResult = {
   ok: true,
   kind: 'policy',
   action: 'create',
-  target: polName,
-  resource: { name: polName, displayName: 'cloud0: VM CPU high' },
+  target: '',
+  resource: { displayName: 'cloud0: VM CPU high' },
   change_history_id: 12,
   applied_at: '2026-10-27T09:02:00Z',
   warnings: [],
+  status: 'proposed',
+  pr_url: 'https://github.com/acme/infra/pull/42',
+  pr_number: 42,
+  branch: 'cloud0/policy-create-vm-cpu-high-20261027-090200',
+  files: [{ path: 'gcp/proj-a/cloud0_policy_vm_cpu_high.tf.json', action: 'create', content: '{}\n' }],
 };
 
-export const adoptFixture: AdoptPreview = {
-  shape: 'zero_cpu_spike',
-  replaces: ['projects/proj-a/alertPolicies/222'],
-  previews: [previewFixture],
-  follow_up: [
+export const changesFixture: ChangesResponse = {
+  configured: true,
+  repo: 'acme/infra',
+  repo_url: 'https://github.com/acme/infra',
+  automerge: true,
+  missing: [],
+  hint: '',
+  open: [
     {
-      action: 'disable',
-      kind: 'policy',
-      target: 'projects/proj-a/alertPolicies/222',
-      note: 'Disable the old policy only after the replacement is applied; cloud0 never deletes it for you.',
+      number: 43,
+      title: 'cloud0: update alert policy "cloud0: VM CPU high" in proj-a',
+      url: 'https://github.com/acme/infra/pull/43',
+      branch: 'cloud0/policy-update-vm-cpu-high-20261027-091000',
+      status: 'merge_blocked',
+      reason: 'google_monitoring_alert_policy.run_5xx is not a cloud0_* resource (hand-written in the infra repo)',
+      plan_summary: 'Plan: 0 to add, 2 to change, 0 to destroy.',
+      plan_url: 'https://github.com/acme/infra/pull/43#issuecomment-1',
+      checks_url: '',
+      resources: ['google_monitoring_alert_policy.cloud0_vm_cpu_high', 'google_monitoring_alert_policy.run_5xx'],
+      created_at: '2026-10-27T09:10:00Z',
+      updated_at: '2026-10-27T09:12:00Z',
+      merged_at: null,
     },
   ],
-  notes: ['Replacement covers every VM, not just vm-a.'],
+  recent: [
+    {
+      number: 42,
+      title: 'cloud0: create alert policy "cloud0: VM CPU high" in proj-a',
+      url: 'https://github.com/acme/infra/pull/42',
+      branch: 'cloud0/policy-create-vm-cpu-high-20261027-090200',
+      status: 'applied',
+      reason: '',
+      plan_summary: 'Plan: 1 to add, 0 to change, 0 to destroy.',
+      plan_url: 'https://github.com/acme/infra/pull/42#issuecomment-2',
+      checks_url: '',
+      resources: ['google_monitoring_alert_policy.cloud0_vm_cpu_high'],
+      created_at: '2026-10-27T09:02:00Z',
+      updated_at: '2026-10-27T09:05:00Z',
+      merged_at: '2026-10-27T09:04:00Z',
+    },
+  ],
+  checked_at: '2026-10-27T09:12:30Z',
+  error: '',
+  generated_at: '2026-10-27T09:12:30Z',
 };
 
 export const uptimeChecksFixture: UptimeChecksResponse = {

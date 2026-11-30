@@ -19,13 +19,12 @@ const (
 	maxAlertsBodyBytes = 256 << 10
 	// maxAlertsParamsBytes caps the params/desired object inside a request.
 	maxAlertsParamsBytes = 64 << 10
-
-	alertsNotConfiguredHint = "Set CLOUD0_ALERTS_CREDENTIALS to the cloud0-alerts service-account key path and restart — see README → Alerts setup"
 )
 
 // registerAlertsWrite wires the preview / apply / adopt endpoints of spec/api.md.
-// Channel, uptime, budget and snooze writes all go through preview + apply
-// with a kind; there is no separate channel preview route.
+// Apply never writes to GCP: it opens one pull request on the infra repo.
+// Snoozes and channels are read-only (409 read_only); adopt is retired
+// (unmanaged policies are "defined in the infra repo").
 func (d Deps) registerAlertsWrite(r *router) {
 	r.handle(http.MethodPost, apiPrefix+"/alerts/preview", d.handleAlertsPreview)
 	r.handle(http.MethodPost, apiPrefix+"/alerts/apply", d.handleAlertsApply)
@@ -67,7 +66,7 @@ func decodeAlertsBody(w http.ResponseWriter, r *http.Request, v any) *APIError {
 
 func (d Deps) alertsEngine() (alerting.Engine, *APIError) {
 	if d.Alerts == nil || d.Alerts.Engine == nil {
-		return nil, errAlertsNotConfigured()
+		return nil, errAlertsUnavailable()
 	}
 	return d.Alerts.Engine, nil
 }
@@ -172,14 +171,10 @@ func (d Deps) handleAlertsPreview(w http.ResponseWriter, r *http.Request) *APIEr
 	if aerr := validatePreviewRequest(&req); aerr != nil {
 		return aerr
 	}
-	// Budget previews read the billing account and need the alerts credentials.
-	if req.Kind == alerting.TargetBudget && !d.Alerts.Writable {
-		return errAlertsNotConfigured()
-	}
 	p, err := eng.Preview(r.Context(), req)
 	if err != nil {
 		d.logAlertsWrite(r, "alerts.preview.failed", req.Kind, req.Action, req.Target, err)
-		return mapAlertsError(err, req.Kind, req.Project, req.Target)
+		return d.mapAlertsError(err, req.Kind, req.Project, req.Target)
 	}
 	d.logAlertsWrite(r, "alerts.preview", req.Kind, req.Action, req.Target, nil)
 	writeJSON(w, http.StatusOK, normalizePreview(p))
@@ -196,7 +191,7 @@ func (d Deps) handleAlertsApply(w http.ResponseWriter, r *http.Request) *APIErro
 		return aerr
 	}
 	if !d.Alerts.Writable {
-		return errAlertsNotConfigured()
+		return d.errWritesNotConfigured()
 	}
 	req.PreviewToken = strings.TrimSpace(req.PreviewToken)
 	if !strings.HasPrefix(req.PreviewToken, "pv_") || len(req.PreviewToken) > 128 {
@@ -205,11 +200,14 @@ func (d Deps) handleAlertsApply(w http.ResponseWriter, r *http.Request) *APIErro
 	res, err := eng.Apply(r.Context(), req)
 	if err != nil {
 		d.logAlertsWrite(r, "alerts.apply.failed", "", "", "", err)
-		return mapAlertsError(err, "", "", "")
+		return d.mapAlertsError(err, "", "", "")
 	}
 	d.logAlertsWrite(r, "alerts.apply", res.Kind, res.Action, res.Target, nil)
 	if res.Warnings == nil {
 		res.Warnings = []string{}
+	}
+	if res.Files == nil {
+		res.Files = []alerting.IaCFile{}
 	}
 	if len(res.Resource) == 0 {
 		res.Resource = json.RawMessage("null")
@@ -218,53 +216,17 @@ func (d Deps) handleAlertsApply(w http.ResponseWriter, r *http.Request) *APIErro
 	return nil
 }
 
+// adoptRetired is the answer of POST /alerts/adopt/preview: policies cloud0
+// does not manage are defined in the infra repo (or by hand) and stay there.
+const adoptRetired = "Adopt is retired: cloud0 no longer replaces policies it does not manage. Unmanaged policies and budgets are defined in the infra repo (or by hand) and are read-only here; change them in the infra repo, or create a cloud0 template policy (it is proposed as a pull request) and remove the old one there."
+
 func (d Deps) handleAlertsAdoptPreview(w http.ResponseWriter, r *http.Request) *APIError {
 	var req alerting.AdoptRequest
 	if aerr := decodeAlertsBody(w, r, &req); aerr != nil {
 		return aerr
 	}
-	if d.Alerts == nil || d.Alerts.Adopter == nil {
-		return errAlertsNotConfigured()
-	}
-	switch req.Shape {
-	case alerting.ShapeZeroCPUSpike, alerting.ShapeHighMemory, alerting.ShapeUptimeBackend, alerting.ShapeUptimeTwoHours, alerting.ShapeBudgetBoilerplate:
-	default:
-		return errInvalidParams("shape must be one of zero_cpu_spike, high_memory_load, uptime_backend_down, uptime_down_2h, budget_account.")
-	}
-	if req.Shape == alerting.ShapeBudgetBoilerplate && !d.Alerts.Writable {
-		return errAlertsNotConfigured()
-	}
-	ap, err := d.Alerts.Adopter.Preview(r.Context(), req)
-	if err != nil {
-		d.logAlertsWrite(r, "alerts.adopt.failed", "adopt:"+req.Shape, "", req.Target, err)
-		return mapAlertsError(err, adoptKind(req.Shape), "", req.Target)
-	}
-	d.logAlertsWrite(r, "alerts.adopt", "adopt:"+req.Shape, "", req.Target, nil)
-	if ap.Replaces == nil {
-		ap.Replaces = []string{}
-	}
-	if ap.Previews == nil {
-		ap.Previews = []alerting.Preview{}
-	}
-	for i := range ap.Previews {
-		ap.Previews[i] = normalizePreview(ap.Previews[i])
-	}
-	if ap.FollowUp == nil {
-		ap.FollowUp = []alerting.AdoptFollowUp{}
-	}
-	if ap.Notes == nil {
-		ap.Notes = []string{}
-	}
-	writeJSON(w, http.StatusOK, ap)
-	return nil
-}
-
-func adoptKind(shape string) string {
-	switch shape {
-	case alerting.ShapeBudgetBoilerplate:
-		return alerting.TargetBudget
-	}
-	return alerting.TargetPolicy
+	return (&APIError{Status: http.StatusConflict, Code: "read_only", Message: adoptRetired}).
+		WithHint("Edit unmanaged alerting resources in the infra repo.")
 }
 
 // normalizePreview keeps the wire shape stable: lists are [] and absent
@@ -281,6 +243,9 @@ func normalizePreview(p alerting.Preview) alerting.Preview {
 	}
 	if len(p.Desired) == 0 {
 		p.Desired = json.RawMessage("null")
+	}
+	if p.IaCFiles == nil {
+		p.IaCFiles = []alerting.IaCFile{}
 	}
 	return p
 }
@@ -312,8 +277,12 @@ func redactSecrets(s string) string {
 	return secretRe.ReplaceAllString(s, "${1}[redacted]")
 }
 
-// roleHint names the IAM role whose absence causes a 403 for the kind.
-func roleHint(kind, project, target string) string {
+// roleHint names what is missing for a 403: reads need roles/monitoring.viewer
+// (billing viewer for budgets); writes only need the GitHub App on the repo.
+func (d Deps) roleHint(kind, project, target, msg string) string {
+	if strings.Contains(msg, "GitHub") {
+		return "Install the GitHub App on " + d.Config.IaCRepo + " with Contents and Pull requests (read & write), Checks and Commit statuses (read), then retry."
+	}
 	if project == "" {
 		project = projectOf(target)
 	}
@@ -321,19 +290,10 @@ func roleHint(kind, project, target string) string {
 	if project == "" {
 		on = "on the affected project"
 	}
-	switch kind {
-	case alerting.TargetPolicy:
-		return "Grant roles/monitoring.alertPolicyEditor to the cloud0-alerts service account " + on
-	case alerting.TargetChannel:
-		return "Grant roles/monitoring.notificationChannelEditor to the cloud0-alerts service account " + on
-	case alerting.TargetUptimeCheck:
-		return "Grant roles/monitoring.uptimeCheckConfigEditor to the cloud0-alerts service account " + on
-	case alerting.TargetSnooze:
-		return "Grant roles/monitoring.snoozeEditor to the cloud0-alerts service account " + on
-	case alerting.TargetBudget:
-		return "Grant roles/billing.costsManager to the cloud0-alerts service account on the billing account"
+	if kind == alerting.TargetBudget {
+		return "Grant roles/billing.viewer to the cloud0 service account on the billing account"
 	}
-	return "Grant the cloud0-alerts service account the editor role for this resource kind (roles/monitoring.alertPolicyEditor, notificationChannelEditor, uptimeCheckConfigEditor, snoozeEditor, or roles/billing.costsManager for budgets) " + on
+	return "Grant roles/monitoring.viewer to the cloud0 service account " + on
 }
 
 func projectOf(name string) string {
@@ -347,7 +307,7 @@ func projectOf(name string) string {
 // mapAlertsError converts an alerting error into the envelope, with a
 // sanitised message and the hint of spec/api.md. Unknown errors are 500s whose
 // cause is logged by the envelope, not sent.
-func mapAlertsError(err error, kind, project, target string) *APIError {
+func (d Deps) mapAlertsError(err error, kind, project, target string) *APIError {
 	status, code := alerting.CodeFor(err)
 	if status == http.StatusInternalServerError {
 		return ErrInternal(err)
@@ -356,14 +316,16 @@ func mapAlertsError(err error, kind, project, target string) *APIError {
 	ae := &APIError{Status: status, Code: code, Message: msg}
 	switch code {
 	case "alerts_not_configured":
-		ae.Message = "Alert management is not configured on this server."
-		ae.WithHint(alertsNotConfiguredHint)
+		ae.Message = "Alert changes go through pull requests on the infra repo, which is not configured on this server."
+		ae.WithHint(d.iacHint())
+	case "read_only":
+		ae.WithHint("cloud0 only changes objects it manages (label managed-by=cloud0, or budgets named cloud0-…); change this one in the infra repo or the console.")
 	case "preview_stale":
 		ae.WithHint("Run preview again and review the new diff.")
 	case "confirm_required":
 		ae.WithHint("Resend with confirm_delete: true after reviewing the delete preview.")
 	case "permission_denied":
-		ae.WithHint(roleHint(kind, project, target))
+		ae.WithHint(d.roleHint(kind, project, target, msg))
 	case "api_disabled":
 		ae.WithHint("Enable the API with: gcloud services enable monitoring.googleapis.com billingbudgets.googleapis.com --project=<project>")
 	case "not_found":

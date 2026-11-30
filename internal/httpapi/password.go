@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -107,6 +108,10 @@ func public(r *http.Request) bool {
 	return strings.HasPrefix(p, "/login/") || strings.HasPrefix(p, "/_next/")
 }
 
+// isJobPath reports whether p is under /api/jobs/ (handled by jobs.go, which
+// verifies a Google OIDC ID token instead of the cloud0 password).
+func isJobPath(p string) bool { return strings.HasPrefix(path.Clean(p), jobsPrefix+"/") }
+
 func (g *passwordGate) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == apiPrefix+"/login" {
@@ -117,7 +122,8 @@ func (g *passwordGate) wrap(next http.Handler) http.Handler {
 			g.handleLogin(w, r)
 			return
 		}
-		if public(r) || g.validSession(r) || g.basicOK(r) {
+		// Job endpoints authenticate with a Google OIDC token of their own.
+		if public(r) || isJobPath(r.URL.Path) || g.validSession(r) || g.basicOK(r) {
 			next.ServeHTTP(w, r)
 			return
 		}

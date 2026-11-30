@@ -2,7 +2,7 @@
 # One-time, idempotent (check-then-create) setup of everything .github/workflows/deploy-cloudrun.yml needs. It never
 # deploys: the first deploy is the next push (or Actions -> deploy-cloud-run -> "Run workflow").
 # Run from the repo root as a project owner (gcloud auth login) with gh logged in to the repo:
-#   bash deploy/provision.sh [--alerts-key /path/to/alerts-writer-key.json]
+#   bash deploy/provision.sh [--github-app-key /path/to/github-app-private-key.pem] [--labels-key /path/to/key.json]
 #
 # Creates: the Artifact Registry repo `cloud0`; on the shared Cloud SQL instance ai-agent-db (Postgres 17, private
 # IP) the user cloud0_app and the database cloud0 it owns, whose connection URL becomes the CLOUD0_DATABASE_URL
@@ -14,14 +14,17 @@
 #
 # The repo is public, so identifiers go to GitHub repository secrets, never into the workflow: the project id and
 # number, plus CLOUD0_GCP_PROJECTS, CLOUD0_BIGQUERY_PROJECT, CLOUD0_BILLING_EXPORT_TABLE and the optional
-# CLOUD0_BILLING_ACCOUNT_ID / CLOUD0_OPENROUTER_API_KEY, read from the environment or ./.env (values are never printed).
+# CLOUD0_BILLING_ACCOUNT_ID / CLOUD0_OPENROUTER_API_KEY / CLOUD0_IAC_REPO / CLOUD0_GITHUB_APP_ID /
+# CLOUD0_GITHUB_APP_INSTALLATION_ID / CLOUD0_JOBS_AUDIENCE / CLOUD0_JOBS_INVOKERS, read from the environment or ./.env
+# (values are never printed).
 # CLOUD0_PASSWORD (required by the deploy: the URL is public) is read from the environment only, never .env, where it
 # would also put local runs and the e2e suite behind the password:
 #   CLOUD0_PASSWORD='<a long random password>' bash deploy/provision.sh     (or: gh secret set CLOUD0_PASSWORD)
 # Cloud Run goes into CLOUD0_BIGQUERY_PROJECT unless PROJECT is set.
 #
-# --alerts-key stores the alerts-writer key in Secret Manager (cloud0-alerts-key) so Apply works on Cloud Run; without
-# it the Alerts, Incidents and Budgets tabs are read-only there.
+# --github-app-key stores the private key of the GitHub App installed on the Terraform infra repo in Secret Manager
+# (cloud0-github-app-key); the deploy mounts it as CLOUD0_GITHUB_APP_KEY_FILE so Apply can open pull requests there.
+# cloud0 never writes alerting config to GCP; without the key the Alerts and Budgets tabs are read-only.
 # --labels-key does the same for the labels-writer key (cloud0-labels-key): the Attribution tab can then write
 # product/env labels to GCP resources; without it only cloud0 rules, exports and gcloud/Terraform output are offered.
 set -euo pipefail
@@ -31,7 +34,7 @@ REGION="${REGION:-us-central1}"
 AR_REPO=cloud0
 WIF_POOL=github
 WIF_PROVIDER=cloud0-github
-ALERTS_SECRET=cloud0-alerts-key
+GITHUB_APP_SECRET=cloud0-github-app-key
 LABELS_SECRET=cloud0-labels-key
 SQL_INSTANCE="${SQL_INSTANCE:-ai-agent-db}"
 DB_NAME=cloud0
@@ -40,13 +43,13 @@ DBINIT_JOB=cloud0-dbinit
 # The only branches allowed to deploy (keep in step with `on.push.branches` in deploy-cloudrun.yml).
 DEPLOY_REFS="${DEPLOY_REFS:-refs/heads/main refs/heads/feature/cloud0-20261026-1851-v0.1}"
 
-ALERTS_KEY=""
+GITHUB_APP_KEY=""
 LABELS_KEY=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --alerts-key) shift; ALERTS_KEY="${1:-}"; [ -f "$ALERTS_KEY" ] || { echo "--alerts-key needs an existing key file" >&2; exit 2; } ;;
+    --github-app-key) shift; GITHUB_APP_KEY="${1:-}"; [ -f "$GITHUB_APP_KEY" ] || { echo "--github-app-key needs an existing PEM file" >&2; exit 2; } ;;
     --labels-key) shift; LABELS_KEY="${1:-}"; [ -f "$LABELS_KEY" ] || { echo "--labels-key needs an existing key file" >&2; exit 2; } ;;
-    *) echo "usage: $0 [--alerts-key <path>] [--labels-key <path>]" >&2; exit 2 ;;
+    *) echo "usage: $0 [--github-app-key <path>] [--labels-key <path>]" >&2; exit 2 ;;
   esac
   shift
 done
@@ -192,23 +195,23 @@ retry gcloud iam service-accounts add-iam-policy-binding "$DEPLOY_SA" --role rol
   "${G[@]}"
 granted "$GH_REPO: roles/iam.workloadIdentityUser on github-actions-deployer"
 
-if [ -n "$ALERTS_KEY" ]; then
-  echo "== Alerts-writer key (Secret Manager)"
-  if gcloud secrets describe "$ALERTS_SECRET" "${G[@]}" >/dev/null 2>&1; then
-    exists "secret $ALERTS_SECRET"
+if [ -n "$GITHUB_APP_KEY" ]; then
+  echo "== GitHub App private key (Secret Manager)"
+  if gcloud secrets describe "$GITHUB_APP_SECRET" "${G[@]}" >/dev/null 2>&1; then
+    exists "secret $GITHUB_APP_SECRET"
   else
-    gcloud secrets create "$ALERTS_SECRET" --replication-policy automatic "${G[@]}" >/dev/null
-    created "secret $ALERTS_SECRET"
+    gcloud secrets create "$GITHUB_APP_SECRET" --replication-policy automatic "${G[@]}" >/dev/null
+    created "secret $GITHUB_APP_SECRET"
   fi
-  if [ -n "$(gcloud secrets versions list "$ALERTS_SECRET" --filter=state=ENABLED --limit=1 --format='value(name)' "${G[@]}")" ]; then
-    exists "an enabled version of $ALERTS_SECRET (rotate with: gcloud secrets versions add $ALERTS_SECRET --data-file=-)"
+  if [ -n "$(gcloud secrets versions list "$GITHUB_APP_SECRET" --filter=state=ENABLED --limit=1 --format='value(name)' "${G[@]}")" ]; then
+    exists "an enabled version of $GITHUB_APP_SECRET (rotate with: gcloud secrets versions add $GITHUB_APP_SECRET --data-file=-)"
   else
-    gcloud secrets versions add "$ALERTS_SECRET" --data-file=- "${G[@]}" < "$ALERTS_KEY" >/dev/null
-    created "version of $ALERTS_SECRET"
+    gcloud secrets versions add "$GITHUB_APP_SECRET" --data-file=- "${G[@]}" < "$GITHUB_APP_KEY" >/dev/null
+    created "version of $GITHUB_APP_SECRET"
   fi
-  retry gcloud secrets add-iam-policy-binding "$ALERTS_SECRET" --member "serviceAccount:$RUN_SA" \
+  retry gcloud secrets add-iam-policy-binding "$GITHUB_APP_SECRET" --member "serviceAccount:$RUN_SA" \
     --role roles/secretmanager.secretAccessor "${G[@]}"
-  granted "cloud0-reader: roles/secretmanager.secretAccessor on $ALERTS_SECRET"
+  granted "cloud0-reader: roles/secretmanager.secretAccessor on $GITHUB_APP_SECRET"
 fi
 
 if [ -n "$LABELS_KEY" ]; then
@@ -233,7 +236,8 @@ fi
 echo "== GitHub repository secrets ($GH_REPO)"
 put GCP_PROJECT_ID "$PROJECT"
 put GCP_PROJECT_NUMBER "$PROJECT_NUMBER"
-for k in CLOUD0_GCP_PROJECTS CLOUD0_BIGQUERY_PROJECT CLOUD0_BILLING_EXPORT_TABLE CLOUD0_BILLING_ACCOUNT_ID CLOUD0_OPENROUTER_API_KEY; do
+for k in CLOUD0_GCP_PROJECTS CLOUD0_BIGQUERY_PROJECT CLOUD0_BILLING_EXPORT_TABLE CLOUD0_BILLING_ACCOUNT_ID CLOUD0_OPENROUTER_API_KEY \
+  CLOUD0_IAC_REPO CLOUD0_GITHUB_APP_ID CLOUD0_GITHUB_APP_INSTALLATION_ID CLOUD0_JOBS_AUDIENCE CLOUD0_JOBS_INVOKERS; do
   put "$k" "$(setting "$k")"
 done
 put CLOUD0_PASSWORD "${CLOUD0_PASSWORD:-}"

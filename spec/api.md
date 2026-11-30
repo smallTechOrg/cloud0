@@ -397,25 +397,28 @@ Week-window sources (window = the ISO week): `monitoring_vm`, `monitoring_clouds
 
 Go types: `internal/alerting/types.go` (JSON tags are the wire format); TS types: `web/src/lib/types.ts` (Alerts section); examples: `web/src/lib/fixtures3.ts`. Money is INR (`config.currency`). Resource names are full GCP names (`projects/proj-a/alertPolicies/123`, `billingAccounts/BILLING_ACCOUNT_ID/budgets/uuid`); in a URL path they are passed as `{project}/{id}`. All lists return `[]`, never `null`; absent single values are `null`.
 
-### Credentials and error codes
-- **Reader** credentials (`cloud0-reader`) serve every `GET` below except budgets. **Alerts** credentials (`CLOUD0_ALERTS_CREDENTIALS`, SA `cloud0-alerts`) are used ONLY by `apply`, `GET /budgets`, `GET /budgets/suggestions` (reads billing account budgets) and everything that creates/changes/deletes. `preview` for policy/uptime/snooze/channel kinds works with reader credentials (it only reads); `preview` for `budget` and every `apply` need alerts credentials.
-- When `CLOUD0_ALERTS_CREDENTIALS` is unset those endpoints return `503 alerts_not_configured`, hint `Set CLOUD0_ALERTS_CREDENTIALS to the cloud0-alerts service-account key path and restart — see README → Alerts setup`.
+### Credentials, writes and error codes
+- **Writes go through the infra repo (amended 2026-12-01).** cloud0 NEVER writes alerting config to GCP. `apply` turns a preview into ONE pull request on the Terraform infra repository (`CLOUD0_IAC_REPO`, through a GitHub App: `CLOUD0_GITHUB_APP_ID`, `CLOUD0_GITHUB_APP_INSTALLATION_ID`, `CLOUD0_GITHUB_APP_KEY_FILE`; base branch `CLOUD0_IAC_BRANCH`, default `main`; project root `CLOUD0_IAC_DIR`, default `gcp/{project}`). The infra repo's CI plans it and applies it on merge; cloud0 auto-merges its own pull requests when the plan is safe (`CLOUD0_IAC_AUTOMERGE`, default true; see `GET /alerts/changes`). The former write service account (`CLOUD0_ALERTS_CREDENTIALS`) is retired.
+- **Reader** credentials (`cloud0-reader` / ADC) serve every `GET` below (budgets included: `roles/billing.viewer` on the billing account) and every `preview`.
+- When any of the four GitHub variables is unset, `apply` returns `503 alerts_not_configured` with the hint `cloud0 never writes alerting config to GCP: it opens pull requests on the Terraform infra repo. Set <missing variables> (a GitHub App installed on that repo) and restart — see README → Alerts setup.` Previews keep working.
+- **Read-only in cloud0** (`409 read_only`): `snooze` and `channel` previews (no Terraform path: snoozes are short-lived, channels can hold secrets), any update/delete/enable/disable of an object cloud0 does not manage (policy or uptime check without `managed-by=cloud0`, budget not named `cloud0-…`: "defined in the infra repo"), and `POST /alerts/adopt/preview` (retired).
 
 | HTTP | `code` | When |
 |---|---|---|
 | 400 | `invalid_params` | template params out of range / unknown template / bad draft / bad routing; `message` names the key |
 | 400 | `confirm_required` | `apply` of a `delete` action without `"confirm_delete": true` |
-| 403 | `permission_denied` | GCP 403; `hint` names the role, e.g. `Grant roles/monitoring.alertPolicyEditor to the cloud0-alerts service account on proj-a` (policies), `roles/monitoring.notificationChannelEditor` (channels), `roles/monitoring.uptimeCheckConfigEditor` (uptime), `roles/monitoring.snoozeEditor` (snooze), `roles/billing.costsManager` on the billing account (budgets), `roles/monitoring.viewer` (reads) |
+| 403 | `permission_denied` | GCP 403 on a read (`hint`: `Grant roles/monitoring.viewer to the cloud0 service account on proj-a`, `roles/billing.viewer` on the billing account for budgets), or GitHub 401/403/404 on the infra repo (`hint`: install the GitHub App on the repo with Contents and Pull requests read & write, Checks and Commit statuses read) |
 | 404 | `not_found` | unknown policy/check/budget/snooze/channel, unknown template id in a path |
+| 409 | `read_only` | see "Read-only in cloud0" above; nothing is proposed |
 | 409 | `preview_stale` | unknown/expired token (TTL 10 min), or the live resource changed since the preview (re-read hash differs); hint `Run preview again and review the new diff.` Nothing is applied. |
-| 502 | `upstream_error` | other GCP API failure; message carries the GCP status, no secrets |
-| 503 | `alerts_not_configured` | see above |
+| 502 | `upstream_error` | other GCP or GitHub API failure; message carries the status, no secrets |
+| 503 | `alerts_not_configured` | `apply` without the GitHub App (see above), or the Monitoring clients could not be built at startup (reads) |
 | 503 | `api_disabled` | `monitoring.googleapis.com` / `billingbudgets.googleapis.com` not enabled; hint with the enable command |
 
 The existing `400 invalid_request` (malformed JSON/missing field) and `405` still apply.
 
 ### `GET /api/v1/alerts/status`
-200: `{"alerts_configured": true, "billing_account_configured": true, "projects": ["proj-a"], "generated_at": "2026-10-27T09:00:00Z"}` — `alerts_configured` = credentials env var set; UI uses it to disable Apply buttons with the setup hint. Never errors for missing credentials.
+200: `{"alerts_configured": true, "billing_account_configured": true, "projects": ["proj-a"], "writes": {"mode": "iac_pull_request", "configured": true, "repo": "acme/infra", "branch": "main", "dir": "gcp/{project}", "automerge": true, "missing": [], "hint": "…"}, "generated_at": "2026-10-27T09:00:00Z"}` — `alerts_configured` = `writes.configured` = the GitHub App variables are set (Apply can open pull requests); `writes.missing` names the unset ones and `writes.hint` says what to do. The UI uses it to disable "Open PR" with that hint. Never errors for missing configuration.
 
 ### `GET /api/v1/alerts/channels`
 200:
@@ -453,10 +456,10 @@ Body = `PreviewRequest`:
 ```
 - `kind` ∈ `policy|uptime_check|budget|snooze|channel`; `action` ∈ `create|update|delete|enable|disable|end` (`enable|disable` policy only, `end` snooze only).
 - `policy`: create from a template needs `project`, `template_id`, `params` (`TemplateParams`, omitted keys = defaults). `update` of a managed policy: `target` = policy name + `params` (template taken from its label). `update` of an unmanaged policy: `target` + `desired` (raw AlertPolicy REST JSON; cloud0 never templates it). `delete|enable|disable`: `target` only. Channels on a templated policy = `params.channel_override` else the routing for the effective severity (§Routing) resolved to the policy's project; none resolvable → warning `No notification channel resolved for severity ERROR in proj-a: the policy would notify nobody.`
-- `uptime_check`: `create` (`project`, `params` = `UptimeDraft`), `update` (`target`, `params`), `delete` (`target`). Unmanaged checks may be updated/deleted (explicit target) — templates never touch them.
+- `uptime_check`: `create` (`project`, `params` = `UptimeDraft`), `update` (`target`, `params`), `delete` (`target`). Unmanaged checks are read-only (`409 read_only`).
 - `budget`: `create` / `update` (`target` = budget name) with `params` = `BudgetDraft`, `delete` (`target`). Channels = `channel_override` else routing for `severity` (default `ERROR`), `default_iam_recipients` default true; thresholds default `[{50,current_spend},{80,current_spend},{100,current_spend},{100,forecasted_spend}]`.
-- `snooze`: `create` (`project`, `params` = `SnoozeDraft`), `end` (`target` = snooze name; sets end time to now).
-- `channel`: `create` (`params` = `ChannelDraft`), `delete` (`target`).
+- `snooze` and `channel`: `409 read_only` (the kinds and actions stay valid input so the answer explains itself).
+- Unmanaged `policy` / `uptime_check` / `budget` targets: `409 read_only` for every action. A managed policy may also be updated with `desired` (raw REST JSON) if it keeps its `managed-by`, `cloud0-template` and `cloud0-instance` labels (they name its file). Managed uptime checks and budgets cannot be renamed (the display name names the file): `400 invalid_params`.
 - Exactly one of `params`/`desired` per request; both → `400 invalid_params`.
 
 200 = `Preview`:
@@ -466,17 +469,36 @@ Body = `PreviewRequest`:
  "desired": {"displayName": "cloud0: VM CPU high", "severity": "WARNING", "enabled": true, "combiner": "OR", "userLabels": {"managed-by": "cloud0", "cloud0-template": "vm_cpu_high"}, "conditions": ["…"], "notificationChannels": ["projects/proj-a/notificationChannels/111"]},
  "diff": {"changes": [{"path": "displayName", "op": "add", "before": null, "after": "cloud0: VM CPU high"}], "unified": "+ displayName: cloud0: VM CPU high\n…"},
  "gcloud": "gcloud alpha monitoring policies create --project=proj-a --policy-from-file=policy.json  # policy.json = the `desired` object above",
- "warnings": [], "requires_confirm": false}
+ "warnings": [], "requires_confirm": false,
+ "iac_files": [{"path": "gcp/proj-a/cloud0_policy_vm_cpu_high.tf.json", "action": "create", "content": "{\n  \"//\": \"Managed by cloud0…\",\n  \"resource\": {\"google_monitoring_alert_policy\": {\"cloud0_vm_cpu_high\": {…}}}\n}\n"}]}
 ```
-`current`/`desired` are REST-shaped JSON (null on create / delete). `diff.changes` is a flat path list (`conditions[0].conditionThreshold.thresholdValue`), `op` ∈ `add|remove|change`. `requires_confirm` is true for `delete`. Managed display names are `cloud0: <Template title>` (+ ` — <instance>` when an instance is set). The token is `pv_` + hex of SHA-256 over (kind, action, target, canonical desired JSON, hash of the live resource's canonical JSON); the server keeps (request, desired, hash) in memory for 10 min (restart invalidates). Nothing in GCP changes.
+`iac_files` are the infra-repo files `apply` would write (best effort: `[]` when the repo is not configured; a repo read failure is a warning). `gcloud` is for reference only. `current`/`desired` are REST-shaped JSON (null on create / delete). `diff.changes` is a flat path list (`conditions[0].conditionThreshold.thresholdValue`), `op` ∈ `add|remove|change`. `requires_confirm` is true for `delete`. Managed display names are `cloud0: <Template title>` (+ ` — <instance>` when an instance is set). The token is `pv_` + hex of SHA-256 over (kind, action, target, canonical desired JSON, hash of the live resource's canonical JSON); the server keeps (request, desired, hash) in memory for 10 min (restart invalidates). Nothing in GCP changes.
+
+**Infra-repo representation.** Each cloud0-managed object is one Terraform JSON file in the project root (`CLOUD0_IAC_DIR`; budgets: the root of the first `CLOUD0_GCP_PROJECTS` project): `cloud0_policy_<key>.tf.json`, `cloud0_uptime_<key>.tf.json`, `cloud0_budget_<key>.tf.json`, holding `{"resource": {"<type>": {"cloud0_<key>": {…}}}}` converted from the REST body to the Google provider schema (snake_case, output-only fields dropped, labels kept). `key` = slug of template id + instance (policies) or of the display name (uptime checks, budgets). A live object not yet in the repo gets `"import": [{"to": "<address>", "id": "<resource name>"}]`; a policy filter that names a cloud0 uptime check whose file exists references `${google_monitoring_uptime_check_config.cloud0_<key>.uptime_check_id}`. Delete = delete the file (`400 invalid_params` when the object is not in the repo yet). Enable/disable = edit `enabled`.
 
 ### `POST /api/v1/alerts/apply`
-Body `{"preview_token": "pv_3f9a…", "confirm_delete": false}`. The server re-reads the live resource, recomputes the hash, and if it differs from the preview's → `409 preview_stale`. A `delete` preview without `"confirm_delete": true` → `400 confirm_required` (hint `Resend with confirm_delete: true after reviewing the delete preview.`). Success writes one `change_history` row (before = live before, after = resulting resource, `preview_hash` = the token hash; secrets redacted), then 200 = `ApplyResult`:
+Body `{"preview_token": "pv_3f9a…", "confirm_delete": false}`. The server re-reads the live resource, recomputes the hash, and if it differs from the preview's → `409 preview_stale`. A `delete` preview without `"confirm_delete": true` → `400 confirm_required` (hint `Resend with confirm_delete: true after reviewing the delete preview.`). Then, **without touching GCP**, it opens ONE pull request on the infra repo: branch `cloud0/<kind>-<action>-<key>-<YYYYMMDD-HHMMSS>` from the base branch head, one commit touching only the change's files, title `cloud0: <action> <kind> "<name>"[ in <project>]`, body = what changes and why, who asked in cloud0, files, preview warnings and the preview diff. Success writes one `change_history` row (before = live before, after = `{"status": "proposed", "pr_url", "pr_number", "branch", "files": [paths], "desired"}`, target = the resource name or, for a create, the PR URL; `preview_hash` = the token hash), then 200 = `ApplyResult`:
 ```json
-{"ok": true, "kind": "policy", "action": "create", "target": "projects/proj-a/alertPolicies/333", "resource": {"name": "projects/proj-a/alertPolicies/333", "displayName": "cloud0: VM CPU high"},
- "change_history_id": 12, "applied_at": "2026-10-27T09:02:00Z", "warnings": []}
+{"ok": true, "kind": "policy", "action": "create", "target": "", "resource": {"displayName": "cloud0: VM CPU high", "…": "desired body"},
+ "change_history_id": 12, "applied_at": "2026-10-27T09:02:00Z", "warnings": [],
+ "status": "proposed", "pr_url": "https://github.com/acme/infra/pull/41", "pr_number": 41, "branch": "cloud0/policy-create-vm-cpu-high-20261027-090200",
+ "files": [{"path": "gcp/proj-a/cloud0_policy_vm_cpu_high.tf.json", "action": "create", "content": "…"}]}
 ```
-`resource` is null after delete. A token is single-use (second apply → `409 preview_stale`). GCP failure → `403 permission_denied` / `502 upstream_error` and NO history row.
+`resource` is the desired body (null for delete); `applied_at` is when the PR was opened. A token is single-use (second apply → `409 preview_stale`); a `503 alerts_not_configured` apply keeps the token. GitHub failure → `403 permission_denied` / `502 upstream_error` and NO history row.
+
+### `GET /api/v1/alerts/changes`
+cloud0's pull requests on the infra repo (head branch `cloud0/…`), refreshed by a background loop every ~60 s, right after an apply, and on this request when the snapshot is older than 30 s. 200:
+```json
+{"configured": true, "repo": "acme/infra", "repo_url": "https://github.com/acme/infra", "automerge": true, "missing": [], "hint": "",
+ "open": [{"number": 42, "title": "cloud0: update alert policy \"cloud0: VM CPU high\" in proj-a", "url": "https://github.com/acme/infra/pull/42", "branch": "cloud0/…",
+           "status": "merge_blocked", "reason": "google_monitoring_alert_policy.run_5xx is not a cloud0_* resource (hand-written in the infra repo)",
+           "plan_summary": "Plan: 0 to add, 2 to change, 0 to destroy.", "plan_url": "https://github.com/acme/infra/pull/42#issuecomment-1", "checks_url": "",
+           "resources": ["google_monitoring_alert_policy.cloud0_vm_cpu_high", "google_monitoring_alert_policy.run_5xx"],
+           "created_at": "…", "updated_at": "…", "merged_at": null}],
+ "recent": [{"number": 41, "status": "applied", "…": "…"}],
+ "checked_at": "…", "error": "", "generated_at": "…"}
+```
+`status` ∈ `proposed` (no checks yet) | `planning` (checks running, plan comment pending, or mergeability unknown) | `plan_failed` (a check on the head commit failed; `checks_url`) | `merge_blocked` (`reason`: unsafe plan, auto-merge off, conflict, or GitHub refused the merge) | `merged` (apply on the base branch running) | `applied` | `apply_failed` (a check on the merge commit failed) | `closed` (closed unmerged). `recent` = the last ~20 closed cloud0 pull requests, newest first. **Auto-merge rule:** checks on the head commit all completed successfully AND the latest bot comment with a plan has a summary (`Plan: …` or `No changes.`), no `Error`, and every resource line (`# <address> will be …` / `must be replaced`) is `<type>.cloud0_*` with `<type>` ∈ `google_monitoring_alert_policy|google_monitoring_uptime_check_config|google_billing_budget|google_logging_metric` (never `module.`/`data.`), AND `CLOUD0_IAC_AUTOMERGE`, AND GitHub reports it mergeable → squash merge (expected head SHA) and delete the branch. Without the GitHub App: `{"configured": false, "missing": […], "hint": "…", "open": [], "recent": [], "checked_at": null, …}` (never 503). A failed sync keeps the last lists and sets `error`.
 
 ### `GET /api/v1/alerts/templates`
 200:
@@ -555,7 +577,7 @@ Alerts whose `opened_at` is in the ISO week (Mon 00:00Z..next Mon), grouped by p
 200 (both): `{"routing": {"CRITICAL": ["projects/proj-a/notificationChannels/111"], "ERROR": ["…"], "WARNING": ["…"]}, "defaulted": false, "updated_at": "…"|null, "warnings": ["…UNVERIFIED…"], "channels": [Channel…]}`. Stored in settings `alerts.routing.critical|error|warning` (comma list of channel resource names); when unset the server resolves every severity to the channel(s) whose `display_name == "Alert"` (`defaulted: true`, `updated_at: null`). PUT body `{"routing": {"CRITICAL": […], "ERROR": […], "WARNING": […]}}` — all three keys required, each a list of existing channel names (non-empty; unknown name, unknown severity key or duplicates → `400 invalid_params` naming it; nothing saved). Unverified email channels are allowed but returned in `warnings`. A successful PUT writes a `change_history` row (`kind: "routing"`, `target: "alerts.routing"`). PUT needs no GCP write credentials (local setting) but reads channels with reader credentials.
 
 ### Budgets
-`GET /api/v1/budgets` (alerts credentials) → 
+`GET /api/v1/budgets` (reader credentials, `roles/billing.viewer`) → 
 ```json
 {"billing_account": "BILLING_ACCOUNT_ID", "currency": "INR",
  "budgets": [{"name": "billingAccounts/BILLING_ACCOUNT_ID/budgets/uuid-1", "display_name": "Example-budget", "managed": false, "amount_kind": "specified", "amount": 5000, "currency": "INR",
@@ -565,17 +587,10 @@ Alerts whose `opened_at` is in the ISO week (Mon 00:00Z..next Mon), grouped by p
 ```
 `managed` = display name starts with `cloud0-` (Budgets API has no labels). `adopt_shape` `budget_account` for any unmanaged budget. `projects: []` = whole billing account; `service_ids` like `services/6F81-5844-456A`.
 
-`GET /api/v1/budgets/suggestions` → `{"currency": "INR", "suggestions": [{"scope": "account", "service_id": "", "service_name": "All services", "amount": 6480, "basis": {"method": "snapshots_avg", "weeks_used": 4, "avg_weekly": 1260, "multiplier": 1.2, "explanation": "1.2 × average weekly net cost of the last 4 complete weeks (1,260.00) × 30/7"}, "draft": {"display_name": "cloud0-account-monthly", "amount": 6480, "projects": [], "service_ids": [], "thresholds": […4 defaults…], "severity": "ERROR"}, "exists": false}, {"scope": "service", "service_id": "services/6F81-5844-456A", "service_name": "Compute Engine", …}]}`. Account amount = setting `target.monthly_total` when set (`method: "monthly_total_setting"`, multiplier 1), else the formula from the latest ≤ 4 complete weekly snapshots (all projects, net, stored data only; fewer than 1 week → `method: "none"`, `amount: 0`, explanation says refresh first). Service suggestions for the services Compute Engine, Networking, Cloud SQL, Cloud Run, Gemini API (service ids from `snapshot_rows.service_id`; a service with no id/data is omitted). Create/update/delete: preview/apply `kind: "budget"`; update/delete/adopt of an unmanaged budget need an explicit `target`. Budgets calls use the main project as quota/user project.
+`GET /api/v1/budgets/suggestions` → `{"currency": "INR", "suggestions": [{"scope": "account", "service_id": "", "service_name": "All services", "amount": 6480, "basis": {"method": "snapshots_avg", "weeks_used": 4, "avg_weekly": 1260, "multiplier": 1.2, "explanation": "1.2 × average weekly net cost of the last 4 complete weeks (1,260.00) × 30/7"}, "draft": {"display_name": "cloud0-account-monthly", "amount": 6480, "projects": [], "service_ids": [], "thresholds": […4 defaults…], "severity": "ERROR"}, "exists": false}, {"scope": "service", "service_id": "services/6F81-5844-456A", "service_name": "Compute Engine", …}]}`. Account amount = setting `target.monthly_total` when set (`method: "monthly_total_setting"`, multiplier 1), else the formula from the latest ≤ 4 complete weekly snapshots (all projects, net, stored data only; fewer than 1 week → `method: "none"`, `amount: 0`, explanation says refresh first). Service suggestions for the services Compute Engine, Networking, Cloud SQL, Cloud Run, Gemini API (service ids from `snapshot_rows.service_id`; a service with no id/data is omitted). Create/update/delete of managed (`cloud0-…`) budgets: preview/apply `kind: "budget"` (a pull request; needs `CLOUD0_BILLING_ACCOUNT_ID`); unmanaged budgets are read-only (`409 read_only`). Budgets calls use the main project as quota/user project.
 
 ### `POST /api/v1/alerts/adopt/preview`
-Body `{"shape": "zero_cpu_spike", "target": "projects/proj-a/alertPolicies/222"}` (`target` optional when exactly one policy has that `adopt_shape`; shapes: `zero_cpu_spike`, `high_memory_load`, `uptime_backend_down`, `uptime_down_2h`, `budget_account`). 200 = `AdoptPreview`:
-```json
-{"shape": "zero_cpu_spike", "replaces": ["projects/proj-a/alertPolicies/222"],
- "previews": [{"preview_token": "pv_…", "kind": "policy", "action": "create", "…": "full Preview object for the managed vm_cpu_high policy (80 %, 300 s)"}],
- "follow_up": [{"action": "disable", "kind": "policy", "target": "projects/proj-a/alertPolicies/222", "note": "Disable the old policy only after the replacement is applied; cloud0 never deletes it for you."}],
- "notes": ["Replacement covers every VM, not just vm-a."]}
-```
-Mapping: `zero_cpu_spike` → `vm_cpu_high` (80 %, 300 s); `high_memory_load` → `vm_memory_high` (85 %, 900 s — a true 15 min); `uptime_backend_down` and `uptime_down_2h` → BOTH `uptime_down` previews (`instance: warning` 600 s WARNING, `instance: critical` 7200 s CRITICAL; same two previews whichever uptime shape is used, `replaces` lists both old policies when both exist); `budget_account` → a `budget create` preview `cloud0-<slug>` copying amount/filter/thresholds of the unmanaged budget plus routed channels. Each preview is applied independently via `/apply`; an already-managed equivalent yields a preview with `action: "update"`. The disable of the old resource is a separate normal preview/apply (`action: "disable"`). Unknown shape → `400 invalid_params`; no matching resource → `404 not_found`.
+**Retired (2026-12-01).** Body as before (`{"shape": "…", "target": "…"}`, unknown fields → `400 invalid_request`); the answer is always `409 read_only`: policies and budgets cloud0 does not manage are defined in the infra repo (or by hand) and are changed there. `adopt_shape` is still reported on policies and budgets for information.
 
 ### `GET /api/v1/history`
 Query: `kind` (`policy|uptime_check|budget|snooze|channel|routing`, optional), `limit` (default 50, max 500). 200: `{"entries": [{"id": 12, "at": "…", "actor": "local-user", "kind": "policy", "action": "create", "target": "projects/proj-a/alertPolicies/333", "before": null, "after": {…}, "preview_hash": "…"}], "limit": 50}`; newest first; payloads redacted of credential-like keys; invalid kind or limit → `400 invalid_request`. No write endpoints (append-only).
@@ -849,3 +864,42 @@ Body: `{"items": [{"target": {"project", "type", "name", "location"?}, "labels":
 
 ### `GET /api/v1/attribution/export`
 Query: `week`, `scope`, `format=csv|json` (default json). One row per group with FOCUS-style columns: `ChargePeriodStart`, `ChargePeriodEnd` (exclusive), `SubAccountId` (project), `ResourceName`, `ServiceName`, `EffectiveCost`, `BillingCurrency`, `Tags` (JSON object: the GCP labels plus the resolved `product`/`env`), `x_Product`, `x_Environment`, `x_AttributionSource`. Sent as a download.
+
+## Scheduled jobs (2026-12-01)
+
+### `POST /api/jobs/spend-check`
+Scheduled job (Cloud Scheduler). **Not** under `/api/v1` and **not** behind `CLOUD0_PASSWORD`: the caller sends a Google-signed OIDC ID token, `Authorization: Bearer <token>`. The server verifies the RS256 signature against Google's JWKS (`https://www.googleapis.com/oauth2/v3/certs`, cached per `Cache-Control: max-age`), `iss` ∈ `https://accounts.google.com|accounts.google.com`, `aud` == `CLOUD0_JOBS_AUDIENCE`, `exp`/`iat` (60 s skew), `email_verified: true` and `email` ∈ `CLOUD0_JOBS_INVOKERS` (case-insensitive). The cloud0 password (cookie or Basic auth) never opens this endpoint.
+
+Body (every field optional, ≤ 64 KiB, unknown keys rejected; empty body = defaults):
+```json
+{"threshold_pct": 20, "min_amount": 100, "periods": ["day", "week", "month"]}
+```
+`threshold_pct` 0 < x ≤ 10000 (default 20); `min_amount` ≥ 0 in the billing currency (default 0); `periods` a non-empty subset of `day|week|month` (default all three).
+
+Windows (UTC, half-open, only settled data: usage before `settled_until` = start of the UTC day of `now − CLOUD0_SETTLE_HOURS`):
+- `day`: the last settled day vs the day before.
+- `week`: the last complete ISO week (Mon 00:00 → Mon 00:00) ending at or before `now − CLOUD0_SETTLE_HOURS` vs the ISO week before.
+- `month`: the settled days of that month so far vs the same number of days from the start of the previous month (clamped to its length). Skipped (`skipped_reason`) when no day of the month is settled yet.
+
+Net cost (cost + credits) from `CLOUD0_BILLING_EXPORT_TABLE`, bucketed by `usage_start_time`, projects in `CLOUD0_GCP_PROJECTS` only, one query per run. Compared per project total (`service: ""`) and per (project, `service.description`). A **breach** is `previous > 0 AND current > previous × (1 + threshold_pct/100) AND current ≥ min_amount`. Each breach is written as ONE JSON line to stdout (Cloud Logging entry, severity WARNING; alert on `jsonPayload.cloud0_event="spend_increase"`):
+```json
+{"severity": "WARNING", "message": "Spend on Cloud Run in proj-a rose 35.3% day-on-day: 1,234.00 INR vs 912.00 INR (2026-11-28 vs 2026-11-27)", "cloud0_event": "spend_increase", "period": "day", "project": "proj-a", "service": "Cloud Run", "current": 1234, "previous": 912, "increase_pct": 35.3, "threshold_pct": 20, "currency": "INR", "window_start": "2026-11-28T00:00:00Z", "window_end": "2026-11-29T00:00:00Z"}
+```
+200:
+```json
+{"generated_at": "2026-11-30T10:00:00Z", "settled_until": "2026-11-28T00:00:00Z", "threshold_pct": 20, "min_amount": 100, "currency": "INR",
+ "periods": [{"period": "day", "current": {"start": "2026-11-27T00:00:00Z", "end": "2026-11-28T00:00:00Z"}, "previous": {"start": "2026-11-26T00:00:00Z", "end": "2026-11-27T00:00:00Z"}},
+             {"period": "month", "current": {"…": "…"}, "previous": {"…": "…"}, "skipped_reason": "no settled day in 2026-12 yet"}],
+ "findings": [{"message": "…", "cloud0_event": "spend_increase", "period": "day", "project": "proj-a", "service": "", "current": 1650, "previous": 1100, "increase_pct": 50, "threshold_pct": 20, "currency": "INR", "window_start": "…", "window_end": "…"}],
+ "checked": 14}
+```
+`findings` sorted by `increase_pct` desc (`[]` when none); `checked` = comparisons made (pairs with previous spend > 0).
+
+| HTTP | `code` | When |
+|---|---|---|
+| 400 | `invalid_request` | bad body / out-of-range value / unknown period |
+| 401 | `unauthorized` | missing bearer, bad signature, wrong `iss`/`aud`, expired, unverified or unlisted email |
+| 502 | billing codes (`permission_denied`, `table_not_found`, …) | the BigQuery query failed; `hint` as for refresh |
+| 503 | `jobs_not_configured` | `CLOUD0_JOBS_AUDIENCE` or `CLOUD0_JOBS_INVOKERS` unset |
+| 503 | `bigquery_unavailable` | the BigQuery client failed at startup |
+| 503 | `jobs_auth_unavailable` | Google's signing keys could not be fetched |

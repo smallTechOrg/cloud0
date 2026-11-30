@@ -14,14 +14,16 @@ import (
 	"github.com/smallTechOrg/cloud0/internal/testenv"
 )
 
-// realClient builds a client with the alerts credentials. It skips only when
-// CLOUD0_ALERTS_CREDENTIALS is unset; any other missing variable fails.
+// realClient builds a client with the opt-in test key (budget writes in these
+// tests need billing.costsManager; the server itself only reads budgets). It
+// skips only when CLOUD0_TEST_ALERTS_WRITER_KEY is unset; any other missing
+// variable fails.
 func realClient(t *testing.T) (*Client, string) {
 	t.Helper()
 	testenv.LoadDotEnv(t)
-	cred := os.Getenv("CLOUD0_ALERTS_CREDENTIALS")
+	cred := os.Getenv("CLOUD0_TEST_ALERTS_WRITER_KEY")
 	if cred == "" {
-		t.Skip("CLOUD0_ALERTS_CREDENTIALS not set")
+		t.Skip("CLOUD0_TEST_ALERTS_WRITER_KEY not set — real budget tests are opt-in")
 	}
 	acct := os.Getenv("CLOUD0_BILLING_ACCOUNT_ID")
 	projects := strings.Split(os.Getenv("CLOUD0_GCP_PROJECTS"), ",")

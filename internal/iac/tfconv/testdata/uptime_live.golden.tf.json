@@ -1,0 +1,43 @@
+{
+  "//": "Managed by cloud0. Edit through cloud0 or by hand; cloud0 rewrites this file on its next change.",
+  "resource": {
+    "google_monitoring_uptime_check_config": {
+      "cloud0_api_health": {
+        "checker_type": "STATIC_IP_CHECKERS",
+        "display_name": "api health",
+        "http_check": {
+          "accepted_response_status_codes": [
+            {
+              "status_class": "STATUS_CLASS_2XX"
+            }
+          ],
+          "headers": {
+            "X-Probe": "cloud0"
+          },
+          "path": "/health",
+          "port": 443,
+          "request_method": "GET",
+          "use_ssl": true,
+          "validate_ssl": true
+        },
+        "monitored_resource": {
+          "labels": {
+            "host": "api.example.com",
+            "project_id": "proj-a"
+          },
+          "type": "uptime_url"
+        },
+        "period": "300s",
+        "project": "proj-a",
+        "selected_regions": [
+          "USA",
+          "EUROPE"
+        ],
+        "timeout": "10s",
+        "user_labels": {
+          "managed-by": "cloud0"
+        }
+      }
+    }
+  }
+}

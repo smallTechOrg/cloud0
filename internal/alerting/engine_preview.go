@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 )
 
 // ---- uptime checks ----------------------------------------------------------
@@ -109,11 +108,14 @@ func (e *engine) previewUptime(ctx context.Context, req PreviewRequest) (*engPen
 			if !engPresent(p.current) {
 				p.current = engMust(live)
 			}
-			managed = live.Managed
-			project = engProjectOf(req.Target)
-			if !managed {
-				p.warnings = append(p.warnings, "This uptime check is unmanaged (not created by cloud0); it stays unmanaged after the update.")
+			if !live.Managed {
+				return nil, engReadOnlyUnmanaged("uptime check", live.DisplayName)
 			}
+			if strings.TrimSpace(d.DisplayName) != live.DisplayName {
+				return nil, engInvalid("a managed uptime check cannot be renamed (its display name names its file in the infra repo); create a new check instead")
+			}
+			p.liveName = live.DisplayName
+			project = engProjectOf(req.Target)
 		} else if req.Target != "" {
 			return nil, engInvalid("uptime create takes no target")
 		}
@@ -139,10 +141,11 @@ func (e *engine) previewUptime(ctx context.Context, req PreviewRequest) (*engPen
 		if !engPresent(p.current) {
 			p.current = engMust(live)
 		}
-		p.warnings = append(p.warnings, "Policies that alert on this check's uptime will stop firing once it is deleted.")
 		if !live.Managed {
-			p.warnings = append(p.warnings, "This uptime check is unmanaged (not created by cloud0). Deleting it is irreversible.")
+			return nil, engReadOnlyUnmanaged("uptime check", live.DisplayName)
 		}
+		p.liveName = live.DisplayName
+		p.warnings = append(p.warnings, "Policies that alert on this check's uptime will stop firing once it is deleted.")
 	default:
 		return nil, engInvalid("action %q is not valid for an uptime check", req.Action)
 	}
@@ -209,12 +212,13 @@ func (e *engine) previewBudget(ctx context.Context, req PreviewRequest) (*engPen
 			if !engPresent(p.current) {
 				p.current = engMust(live)
 			}
-			if live.Managed && !managedName {
-				return nil, engInvalid("a managed budget's display_name must keep the %q prefix", BudgetNamePrefix)
-			}
 			if !live.Managed {
-				p.warnings = append(p.warnings, "This budget is unmanaged (not created by cloud0); it stays unmanaged unless you rename it with the cloud0- prefix.")
+				return nil, engReadOnlyUnmanaged("budget", live.DisplayName)
 			}
+			if !managedName || d.DisplayName != live.DisplayName {
+				return nil, engInvalid("a managed budget cannot be renamed (its display name names its file in the infra repo); create a new budget instead")
+			}
+			p.liveName = live.DisplayName
 		}
 		proj := req.Project
 		if proj == "" && len(d.Projects) > 0 {
@@ -248,211 +252,11 @@ func (e *engine) previewBudget(ctx context.Context, req PreviewRequest) (*engPen
 			p.current = engMust(live)
 		}
 		if !live.Managed {
-			p.warnings = append(p.warnings, "This budget is unmanaged (not created by cloud0). Deleting it is irreversible.")
+			return nil, engReadOnlyUnmanaged("budget", live.DisplayName)
 		}
+		p.liveName = live.DisplayName
 	default:
 		return nil, engInvalid("action %q is not valid for a budget", req.Action)
-	}
-	return p, nil
-}
-
-// ---- snoozes ---------------------------------------------------------------
-
-func engSnoozeBody(name string, d SnoozeDraft, start, end time.Time) map[string]any {
-	b := map[string]any{
-		"displayName": d.DisplayName,
-		"criteria":    map[string]any{"policies": d.PolicyNames},
-		"interval":    map[string]any{"startTime": start.UTC().Format(time.RFC3339), "endTime": end.UTC().Format(time.RFC3339)},
-	}
-	if name != "" {
-		b["name"] = name
-	}
-	return b
-}
-
-func (e *engine) previewSnooze(ctx context.Context, req PreviewRequest) (*engPending, error) {
-	p := &engPending{kind: TargetSnooze, action: req.Action, target: req.Target, project: req.Project}
-	if engPresent(req.Desired) {
-		return nil, engInvalid("snoozes take params (SnoozeDraft), not desired")
-	}
-	now := e.d.Now().UTC().Truncate(time.Second)
-	switch req.Action {
-	case ActionCreate:
-		var d SnoozeDraft
-		if !engPresent(req.Params) {
-			return nil, engInvalid("params (SnoozeDraft) are required")
-		}
-		if err := engStrict(req.Params, &d); err != nil {
-			return nil, err
-		}
-		if d.Project == "" {
-			d.Project = req.Project
-		}
-		if d.Project == "" {
-			return nil, engInvalid("snooze needs a project")
-		}
-		if strings.TrimSpace(d.DisplayName) == "" {
-			return nil, engInvalid("display_name is required")
-		}
-		if d.DurationSeconds < 300 || d.DurationSeconds > 2592000 {
-			return nil, engInvalid("duration_seconds must be 300..2592000")
-		}
-		if len(d.PolicyNames) == 0 {
-			return nil, engInvalid("policy_names must not be empty")
-		}
-		for _, n := range d.PolicyNames {
-			if engProjectOf(n) != d.Project || !strings.Contains(n, "/alertPolicies/") {
-				return nil, engInvalid("policy %q is not an alert policy of project %s", n, d.Project)
-			}
-			if _, err := e.d.Policies.Get(ctx, n); err != nil {
-				return nil, err
-			}
-		}
-		start := now
-		if d.StartTime != nil {
-			start = d.StartTime.UTC().Truncate(time.Second)
-		}
-		d.StartTime = &start
-		end := start.Add(time.Duration(d.DurationSeconds) * time.Second)
-		if !end.After(now) {
-			return nil, engInvalid("the snooze window is already over")
-		}
-		p.project, p.snooze = d.Project, d
-		p.desired = engMust(engSnoozeBody("", d, start, end))
-		p.warnings = append(p.warnings, fmt.Sprintf("Notifications of %d policy(ies) are muted until %s; incidents still open.", len(d.PolicyNames), end.Format(time.RFC3339)))
-	case ActionEnd:
-		if req.Target == "" {
-			return nil, engInvalid("snooze end needs a target")
-		}
-		s, err := e.findSnooze(ctx, req.Target)
-		if err != nil {
-			return nil, err
-		}
-		if !s.EndTime.After(now) {
-			return nil, engInvalid("snooze %s has already ended", req.Target)
-		}
-		p.project = engProjectOf(req.Target)
-		p.current = engSnoozeJSON(s)
-		end := now
-		start := s.StartTime
-		if end.Before(start) {
-			end = start
-		}
-		p.desired = engMust(engSnoozeBody(s.Name, SnoozeDraft{DisplayName: s.DisplayName, PolicyNames: s.PolicyNames}, start, end))
-	default:
-		return nil, engInvalid("action %q is not valid for a snooze", req.Action)
-	}
-	return p, nil
-}
-
-// ---- channels --------------------------------------------------------------
-
-func (e *engine) previewChannel(ctx context.Context, req PreviewRequest) (*engPending, error) {
-	p := &engPending{kind: TargetChannel, action: req.Action, target: req.Target, project: req.Project}
-	if engPresent(req.Desired) {
-		return nil, engInvalid("channels take params (ChannelDraft), not desired")
-	}
-	switch req.Action {
-	case ActionCreate:
-		var d ChannelDraft
-		if !engPresent(req.Params) {
-			return nil, engInvalid("params (ChannelDraft) are required")
-		}
-		if err := engStrict(req.Params, &d); err != nil {
-			return nil, err
-		}
-		if d.Project == "" {
-			d.Project = req.Project
-		}
-		if d.Project == "" || d.Type == "" || strings.TrimSpace(d.DisplayName) == "" {
-			return nil, engInvalid("channel needs project, type and display_name")
-		}
-		descs, err := e.d.Channels.Descriptors(ctx, d.Project)
-		if err != nil {
-			return nil, err
-		}
-		var desc *ChannelDescriptor
-		for i := range descs {
-			if descs[i].Type == d.Type {
-				desc = &descs[i]
-			}
-		}
-		if desc == nil {
-			return nil, engInvalid("unknown channel type %q", d.Type)
-		}
-		if !desc.Creatable {
-			hint := desc.Hint
-			if hint == "" {
-				hint = "create it in the Cloud Console and pick the existing channel"
-			}
-			return nil, engInvalid("channel type %q cannot be created programmatically: %s", d.Type, hint)
-		}
-		labels := map[string]string{}
-		sens := map[string]string{}
-		for k, v := range d.Labels {
-			labels[k] = v
-		}
-		for k, v := range d.SensitiveLabels {
-			sens[k] = v
-		}
-		for _, ls := range desc.Labels {
-			if ls.Sensitive {
-				if v, ok := labels[ls.Key]; ok { // never keep a secret in the plain labels
-					sens[ls.Key] = v
-					delete(labels, ls.Key)
-				}
-			}
-			if ls.Required && labels[ls.Key] == "" && sens[ls.Key] == "" {
-				return nil, engInvalid("channel label %q is required", ls.Key)
-			}
-		}
-		d.Labels, d.SensitiveLabels = labels, sens
-		red := map[string]any{}
-		for k := range sens {
-			red[k] = "[redacted]"
-		}
-		body := map[string]any{"type": d.Type, "displayName": d.DisplayName, "labels": labels, "enabled": true}
-		if len(red) > 0 {
-			body["sensitiveLabels"] = red
-		}
-		p.project, p.channel, p.desired = d.Project, d, engMust(body)
-		if d.Type == "email" {
-			p.warnings = append(p.warnings, "A new email channel must be verified in the console before notifications are reliably delivered.")
-		}
-	case ActionDelete:
-		if req.Target == "" {
-			return nil, engInvalid("channel delete needs a target")
-		}
-		c, err := e.findChannel(ctx, req.Target)
-		if err != nil {
-			return nil, err
-		}
-		p.project = engProjectOf(req.Target)
-		p.current = engChannelJSON(c)
-		if routing, err := e.d.Router.Get(ctx); err == nil {
-			for sev, names := range routing {
-				for _, n := range names {
-					if n == req.Target {
-						p.warnings = append(p.warnings, fmt.Sprintf("This channel is in the %s routing: update the routing or those alerts will notify nobody.", sev))
-					}
-				}
-			}
-		}
-		if list, err := e.d.Policies.List(ctx, p.project); err == nil {
-			n := 0
-			for _, v := range list {
-				for _, c := range v.Channels {
-					if c.Name == req.Target {
-						n++
-					}
-				}
-			}
-			if n > 0 {
-				p.warnings = append(p.warnings, fmt.Sprintf("%d alert policy(ies) notify this channel and would lose it.", n))
-			}
-		}
-	default:
-		return nil, engInvalid("action %q is not valid for a channel", req.Action)
 	}
 	return p, nil
 }

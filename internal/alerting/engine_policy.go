@@ -45,6 +45,9 @@ func (e *engine) previewPolicy(ctx context.Context, req PreviewRequest) (*engPen
 		}
 		p.project = engProjectOf(req.Target)
 		p.current = engPolicyRaw(live)
+		if !live.Managed {
+			return nil, engReadOnlyUnmanaged("alert policy", live.DisplayName)
+		}
 		switch {
 		case engPresent(req.Desired):
 			if _, err := engDecode(req.Desired); err != nil {
@@ -61,15 +64,13 @@ func (e *engine) previewPolicy(ctx context.Context, req PreviewRequest) (*engPen
 				}
 			}
 			p.policyBody, p.desired = req.Desired, req.Desired
-			if live.Managed && !engHasManagedLabel(req.Desired) {
-				p.warnings = append(p.warnings, "The desired body drops the managed-by=cloud0 label: the policy would become unmanaged and templates would no longer update it.")
+			if !engHasManagedLabel(req.Desired) || engLabel(req.Desired, LabelTemplate) != live.TemplateID || engLabel(req.Desired, LabelInstance) != live.Instance {
+				return nil, engInvalid("desired must keep the policy's managed-by, cloud0-template and cloud0-instance labels: they name its file in the infra repo")
 			}
 			p.warnings = append(p.warnings, e.channelWarnings(ctx, engBodyChannels(req.Desired))...)
 			if len(engBodyChannels(req.Desired)) == 0 {
 				p.warnings = append(p.warnings, "No notification channels: this policy will notify nobody.")
 			}
-		case !live.Managed:
-			return nil, engInvalid("%s is unmanaged: send desired (raw policy JSON) to edit it; cloud0 never templates unmanaged policies", req.Target)
 		default:
 			if req.TemplateID != "" && req.TemplateID != live.TemplateID {
 				return nil, engInvalid("policy %s was built from template %q, not %q", req.Target, live.TemplateID, req.TemplateID)
@@ -100,12 +101,12 @@ func (e *engine) previewPolicy(ctx context.Context, req PreviewRequest) (*engPen
 		}
 		p.project = engProjectOf(req.Target)
 		p.current = engPolicyRaw(live)
+		if !live.Managed {
+			return nil, engReadOnlyUnmanaged("alert policy", live.DisplayName)
+		}
 		switch req.Action {
 		case ActionDelete:
 			p.desired = nil
-			if !live.Managed {
-				p.warnings = append(p.warnings, "This policy is unmanaged (not created by cloud0). Deleting it is irreversible.")
-			}
 		default:
 			want := req.Action == ActionEnable
 			p.enabled = want
@@ -187,6 +188,17 @@ func engHasManagedLabel(body json.RawMessage) bool {
 		return false
 	}
 	return v.UserLabels[LabelManagedBy] == LabelManagedByVal
+}
+
+// engLabel returns userLabels[key] of a REST body ("" when absent).
+func engLabel(body json.RawMessage, key string) string {
+	var v struct {
+		UserLabels map[string]string `json:"userLabels"`
+	}
+	if json.Unmarshal(body, &v) != nil {
+		return ""
+	}
+	return v.UserLabels[key]
 }
 
 func engBodyChannels(body json.RawMessage) []string {

@@ -1,0 +1,48 @@
+{
+  "//": "Managed by cloud0. Edit through cloud0 or by hand; cloud0 rewrites this file on its next change.",
+  "resource": {
+    "google_monitoring_alert_policy": {
+      "cloud0_run_401_403_spike": {
+        "combiner": "OR",
+        "conditions": [
+          {
+            "condition_threshold": {
+              "aggregations": [
+                {
+                  "alignment_period": "600s",
+                  "cross_series_reducer": "REDUCE_SUM",
+                  "group_by_fields": [
+                    "resource.labels.service_name"
+                  ],
+                  "per_series_aligner": "ALIGN_DELTA"
+                }
+              ],
+              "comparison": "COMPARISON_GT",
+              "duration": "0s",
+              "filter": "metric.type=\"run.googleapis.com/request_count\" AND resource.type=\"cloud_run_revision\" AND metric.labels.response_code=monitoring.regex.full_match(\"401|403\")",
+              "threshold_value": 50,
+              "trigger": {
+                "count": 1
+              }
+            },
+            "display_name": "Cloud Run 401/403 spike: more than 50 in 10 min"
+          }
+        ],
+        "display_name": "cloud0: Cloud Run 401/403 spike",
+        "documentation": {
+          "content": "Many 401/403 responses on a Cloud Run service: usually a scanner, a leaked or expired credential, or a broken auth integration. This opt-in policy is created disabled.\n\n**First look:** open the cloud0 **Errors** tab and use the triage view to see which service, status code and message dominate, then open the sample in **Logs Explorer** (resource type `Cloud Run Revision`, filter on the service named in the incident).",
+          "mime_type": "text/markdown"
+        },
+        "enabled": false,
+        "notification_channels": [
+          "projects/proj-a/notificationChannels/111"
+        ],
+        "severity": "WARNING",
+        "user_labels": {
+          "cloud0-template": "run_401_403_spike",
+          "managed-by": "cloud0"
+        }
+      }
+    }
+  }
+}

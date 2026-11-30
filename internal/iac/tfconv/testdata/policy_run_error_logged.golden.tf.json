@@ -1,0 +1,38 @@
+{
+  "//": "Managed by cloud0. Edit through cloud0 or by hand; cloud0 rewrites this file on its next change.",
+  "resource": {
+    "google_monitoring_alert_policy": {
+      "cloud0_run_error_logged": {
+        "alert_strategy": {
+          "auto_close": "604800s",
+          "notification_rate_limit": {
+            "period": "3600s"
+          }
+        },
+        "combiner": "OR",
+        "conditions": [
+          {
+            "condition_matched_log": {
+              "filter": "resource.type=\"cloud_run_revision\" AND severity>=ERROR"
+            },
+            "display_name": "Cloud Run log entry with severity ERROR or higher"
+          }
+        ],
+        "display_name": "cloud0: Application error logged (Cloud Run)",
+        "documentation": {
+          "content": "A Cloud Run service wrote a log entry with severity ERROR or higher.\n\nThis is a log-match alert, not an Error Reporting \"new error group\" alert: the Monitoring API offers no condition for new Error Reporting groups, so every error log is matched, limited to one notification per 60 minutes.\n\n**First look:** open the cloud0 **Errors** tab and use the triage view to see which service, status code and message dominate, then open the sample in **Logs Explorer** (resource type `Cloud Run Revision`, filter on the service named in the incident).",
+          "mime_type": "text/markdown"
+        },
+        "enabled": true,
+        "notification_channels": [
+          "projects/proj-a/notificationChannels/111"
+        ],
+        "severity": "WARNING",
+        "user_labels": {
+          "cloud0-template": "run_error_logged",
+          "managed-by": "cloud0"
+        }
+      }
+    }
+  }
+}

@@ -2,23 +2,21 @@
 // the preview/apply drawer). No React, no fetch.
 
 import type {
-  AdoptShape,
   AlertChannel,
+  AlertsStatus,
+  ChangeStatus,
   AlertSeverity,
   AlertTemplate,
-  ChannelDescriptor,
-  ChannelDraft,
   CoveredResource,
   ParamSpec,
   PolicyView,
-  RawJson,
   TemplateId,
   TemplateParams,
 } from './types';
 
 export const SEVERITIES: readonly AlertSeverity[] = ['CRITICAL', 'ERROR', 'WARNING'];
 
-export type ErrorClass = 'stale' | 'not_configured' | 'permission' | 'confirm' | 'api_disabled' | 'invalid' | 'other';
+export type ErrorClass = 'stale' | 'not_configured' | 'read_only' | 'permission' | 'confirm' | 'api_disabled' | 'invalid' | 'other';
 
 /** Maps an API error code to how the drawer presents it. */
 export function classifyAlertError(code: string): ErrorClass {
@@ -27,6 +25,8 @@ export function classifyAlertError(code: string): ErrorClass {
       return 'stale';
     case 'alerts_not_configured':
       return 'not_configured';
+    case 'read_only':
+      return 'read_only';
     case 'permission_denied':
       return 'permission';
     case 'confirm_required':
@@ -41,8 +41,61 @@ export function classifyAlertError(code: string): ErrorClass {
   }
 }
 
+/** Env vars that enable "Open PR" (a GitHub App installed on the infra repo). */
+export const IAC_ENV_VARS: readonly string[] = ['CLOUD0_IAC_REPO', 'CLOUD0_GITHUB_APP_ID', 'CLOUD0_GITHUB_APP_INSTALLATION_ID', 'CLOUD0_GITHUB_APP_KEY_FILE'];
+
 export const NOT_CONFIGURED_TEXT =
-  'Applying changes needs the write-capable cloud0-alerts service account. Set CLOUD0_ALERTS_CREDENTIALS to the path of its key file and restart cloud0 (README → Alerts setup). Previews for policies still work without it.';
+  'cloud0 never writes alerting config to Google Cloud: changes are opened as pull requests on the Terraform infra repo, whose CI plans them and applies them on merge. Set ' +
+  IAC_ENV_VARS.join(', ') +
+  ' (a GitHub App installed on the infra repo) and restart cloud0 (README → Alerts setup). Previews still work without it.';
+
+export const READ_ONLY_INFRA = 'Defined in the infra repo';
+
+export const CHANNELS_READ_ONLY_TEXT =
+  'Notification channels are read-only in cloud0: they can carry secrets that must not enter the infra repo. Create them in Cloud Console → Monitoring → Notification channels.';
+
+export const SNOOZES_READ_ONLY_TEXT =
+  'Snoozes are read-only in cloud0: they are short-lived and have no place in the infra repo. Create or end them in Cloud Console → Monitoring → Alerting → Snoozes.';
+
+/** One line explaining how writes work, for the status strip and drawers. */
+export function writesText(status: AlertsStatus | null): string {
+  if (status === null) return '';
+  const w = status.writes;
+  if (status.alerts_configured) {
+    const repo = w?.repo ? w.repo : 'the infra repo';
+    const merge = w === undefined ? '' : w.automerge ? ' cloud0 merges it itself when the plan only touches its own alerting resources.' : ' Auto-merge is off: a human merges it.';
+    return `Changes open a pull request on ${repo}; its CI plans it and applies it on merge.${merge}`;
+  }
+  const missing = w && w.missing.length > 0 ? w.missing : IAC_ENV_VARS;
+  return `Read-only: to propose changes, set ${missing.join(', ')} (a GitHub App installed on the infra repo) and restart cloud0.`;
+}
+
+// ---- infra-repo changes (cloud0 pull requests) ----------------------------------
+
+export const CHANGE_STATUS_LABEL: Record<ChangeStatus, string> = {
+  proposed: 'waiting for CI',
+  planning: 'planning',
+  plan_failed: 'plan failed',
+  merge_blocked: 'needs a human',
+  merged: 'merged, applying',
+  applied: 'applied',
+  apply_failed: 'apply failed',
+  closed: 'closed',
+};
+
+export function changeTone(s: ChangeStatus): 'ok' | 'warn' | 'bad' | 'neutral' {
+  switch (s) {
+    case 'applied':
+      return 'ok';
+    case 'plan_failed':
+    case 'apply_failed':
+      return 'bad';
+    case 'merge_blocked':
+      return 'warn';
+    default:
+      return 'neutral';
+  }
+}
 
 export const STALE_TEXT = 'Live state changed since this preview — preview again and review the new diff. Nothing was applied.';
 
@@ -240,77 +293,6 @@ export function policyConsoleUrl(p: PolicyView): string {
   return `https://console.cloud.google.com/monitoring/alerting/policies/${encodeURIComponent(resourceId(p.name))}?project=${encodeURIComponent(p.project)}`;
 }
 
-export function parseRawPolicy(text: string): BuildResult<RawJson> {
-  let v: unknown;
-  try {
-    v = JSON.parse(text);
-  } catch (e) {
-    return { ok: false, error: `Not valid JSON: ${e instanceof Error ? e.message : String(e)}` };
-  }
-  if (typeof v !== 'object' || v === null || Array.isArray(v)) return { ok: false, error: 'The policy must be a JSON object.' };
-  return { ok: true, value: v as RawJson };
-}
-
-// ---- adopt --------------------------------------------------------------------
-
-export interface AdoptInfo {
-  shape: AdoptShape;
-  title: string;
-  /** Plain-language explanation of what is wrong and what the fix does. */
-  explain: string;
-  /** Budgets are handled in the Budgets tab. */
-  inBudgetsTab: boolean;
-}
-
-export const ADOPT_INFO: Record<AdoptShape, AdoptInfo> = {
-  zero_cpu_spike: {
-    shape: 'zero_cpu_spike',
-    title: 'CPU spike alert covers one VM only',
-    explain:
-      'This policy watches a single VM, so new VMs are never alerted. The fix installs the all-VM CPU template (80 % for 5 min) that covers every VM including future ones.',
-    inBudgetsTab: false,
-  },
-  high_memory_load: {
-    shape: 'high_memory_load',
-    title: 'Memory alert fires on a single sample',
-    explain:
-      'The policy is meant to fire after 15 minutes above 85 %, but its duration is 0 seconds, so one momentary spike fires it. The fix installs the memory template with a true 15-minute duration on all VMs with the Ops Agent.',
-    inBudgetsTab: false,
-  },
-  uptime_backend_down: {
-    shape: 'uptime_backend_down',
-    title: 'Two separate uptime policies',
-    explain:
-      'Down-for-10-minutes and down-for-2-hours are two unmanaged policies. The fix installs one managed uptime rule with escalation: a warning after 10 minutes and critical after 2 hours.',
-    inBudgetsTab: false,
-  },
-  uptime_down_2h: {
-    shape: 'uptime_down_2h',
-    title: 'Two separate uptime policies',
-    explain:
-      'Down-for-10-minutes and down-for-2-hours are two unmanaged policies. The fix installs one managed uptime rule with escalation: a warning after 10 minutes and critical after 2 hours.',
-    inBudgetsTab: false,
-  },
-  budget_account: {
-    shape: 'budget_account',
-    title: 'Existing budget has no notification channels',
-    explain: 'The existing billing budget only emails billing admins. Adopting it is handled in the Budgets tab.',
-    inBudgetsTab: true,
-  },
-};
-
-/** Unmanaged policies with a recognised shape; one entry per shape (uptime shapes fold into one). */
-export function adoptCandidates(policies: PolicyView[]): { info: AdoptInfo; policies: PolicyView[] }[] {
-  const byShape = new Map<AdoptShape, PolicyView[]>();
-  for (const p of policies) {
-    if (p.managed || p.adopt_shape === '') continue;
-    const key: AdoptShape = p.adopt_shape === 'uptime_down_2h' ? 'uptime_backend_down' : p.adopt_shape;
-    byShape.set(key, [...(byShape.get(key) ?? []), p]);
-  }
-  const order: AdoptShape[] = ['zero_cpu_spike', 'high_memory_load', 'uptime_backend_down'];
-  return order.filter((s) => byShape.has(s)).map((s) => ({ info: ADOPT_INFO[s], policies: byShape.get(s) ?? [] }));
-}
-
 // ---- channels / routing ---------------------------------------------------------
 
 export function verificationLabel(c: Pick<AlertChannel, 'type' | 'verification_status'>): string {
@@ -347,39 +329,4 @@ export function validateRouting(routing: Record<AlertSeverity, string[]>): Build
 
 export function routingEqual(a: Record<AlertSeverity, string[]>, b: Record<AlertSeverity, string[]>): boolean {
   return SEVERITIES.every((s) => [...a[s]].sort().join('|') === [...b[s]].sort().join('|'));
-}
-
-export function creatableDescriptors(d: ChannelDescriptor[]): ChannelDescriptor[] {
-  return d.filter((x) => x.creatable);
-}
-
-export function slackGuidance(d: ChannelDescriptor[]): string | null {
-  const slack = d.find((x) => x.type === 'slack');
-  if (!slack) return null;
-  return slack.creatable
-    ? null
-    : slack.hint || 'Slack channels need console OAuth: create it in Cloud Console → Monitoring → Notification channels, then pick it here.';
-}
-
-export function buildChannelDraft(
-  project: string,
-  descriptor: ChannelDescriptor,
-  displayName: string,
-  values: Record<string, string>,
-): BuildResult<ChannelDraft> {
-  if (displayName.trim() === '') return { ok: false, error: 'Display name is required.' };
-  const labels: Record<string, string> = {};
-  const sensitive: Record<string, string> = {};
-  for (const l of descriptor.labels) {
-    const v = (values[l.key] ?? '').trim();
-    if (v === '') {
-      if (l.required) return { ok: false, error: `${l.description || l.key} is required.` };
-      continue;
-    }
-    if (l.sensitive) sensitive[l.key] = v;
-    else labels[l.key] = v;
-  }
-  const draft: ChannelDraft = { project, type: descriptor.type, display_name: displayName.trim(), labels };
-  if (Object.keys(sensitive).length > 0) draft.sensitive_labels = sensitive;
-  return { ok: true, value: draft };
 }

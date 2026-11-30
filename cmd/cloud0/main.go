@@ -296,7 +296,8 @@ func serve() int {
 		BigQuery:    func() *httpapi.BigQueryHealth { h := bqHealth; return &h },
 		Alerts:      buildAlerts(ctx, cfg, st, logger, onClose),
 		Attribution: buildAttribution(ctx, cfg, logger, onClose),
-		Labeler:     buildLabeler(ctx, logger)}
+		Labeler:     buildLabeler(ctx, logger),
+		Jobs:        buildJobs(cfg, phase2.BigQuery, logger)}
 	srv := httpapi.New(deps)
 
 	ln, err := net.Listen("tcp", cfg.Addr())

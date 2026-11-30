@@ -65,7 +65,15 @@ cp .env.example .env
 | `CLOUD0_VENDOR_COLUMNS` | no | unset | Vendor stub columns after "% change", `;`-separated `id:Label` (e.g. `groq:AI Cost (Groq); claude:claude (usage)`). A `groq` entry also shows the Groq quota rows on the Limits tab. |
 | `CLOUD0_OPENROUTER_API_KEY` | no | unset | Enables the optional LLM rule proposer (`POST /api/v1/attribution/propose`). Unset = disabled (503, no outbound call). Proposals are never applied automatically; prompts carry resource names/labels only, no amounts. Secret: keep in `.env`. |
 | `CLOUD0_LLM_MODEL` | no | `anthropic/claude-sonnet-4-6` | OpenRouter model slug used by the rule proposer. |
-| `CLOUD0_ALERTS_CREDENTIALS` | no | unset | Absolute path to the **alerts-writer** service-account key (a second, separate account; see section 9). Unset = Alerts, Incidents and Budgets are read-only: previews work, Apply and budget reads answer `503 alerts_not_configured`. Secret: keep the key outside the repo. |
+| `CLOUD0_IAC_REPO` | no | unset | The Terraform infra repository (`owner/repo`) that alert changes are proposed on as pull requests. cloud0 never writes alerting config to GCP. See section 10. |
+| `CLOUD0_GITHUB_APP_ID` | no | unset | Numeric id of the GitHub App cloud0 uses on that repo. |
+| `CLOUD0_GITHUB_APP_INSTALLATION_ID` | no | unset | Id of the App's installation on that repo. |
+| `CLOUD0_GITHUB_APP_KEY_FILE` | no | unset | Absolute path to the App's private key (PEM). Secret: keep it outside the repo (on Cloud Run it is mounted from Secret Manager `cloud0-github-app-key`). Any of these four unset = Alerts and Budgets are read-only: previews work, Apply answers `503 alerts_not_configured` naming the missing variables. |
+| `CLOUD0_IAC_BRANCH` | no | `main` | Base branch of the infra repo (its CI applies on merge to it). |
+| `CLOUD0_IAC_DIR` | no | `gcp/{project}` | Terraform root of a project inside the infra repo; `{project}` is replaced by the project id. |
+| `CLOUD0_IAC_AUTOMERGE` | no | `true` | `true`: cloud0 squash-merges its own pull requests when the checks pass and the plan is safe (section 10). `false`: a human merges them. |
+| `CLOUD0_JOBS_AUDIENCE` | no | unset | Audience the Google OIDC ID token of a scheduled job must carry (`POST /api/jobs/spend-check`). |
+| `CLOUD0_JOBS_INVOKERS` | no | unset | Comma-separated service-account emails allowed to call `/api/jobs/*`. Either unset = jobs answer `503 jobs_not_configured`. |
 | `CLOUD0_LABELS_CREDENTIALS` | no | unset | Absolute path to the **labels-writer** service-account key (a third, separate account; see "Assign products and labels"). Unset = the Attribution tab still assigns products with cloud0 rules and shows `gcloud` / Terraform for labels, but cannot write them. Secret: keep the key outside the repo. |
 | `CLOUD0_PASSWORD` | no (yes on Cloud Run) | unset | Puts every page and API call behind this password: browsers sign in once on `/login` (one password field, no username; a 30-day session cookie), scripts send it with HTTP Basic auth and an empty username (`curl -u :PASSWORD`). Unset = no login (local use). Changing it signs everyone out. Leave it out of `.env`, or the e2e suite is locked out too. Secret. |
 | `CLOUD0_SMOKE_WEEK` | tests only | `2026-W42` | A known complete, non-empty week for smoke/e2e tests. |
@@ -231,20 +239,36 @@ All computed at read time from the latest snapshot of the selected week; nothing
 
 **Saving rules and targets writes to cloud0's own database only** (never to GCP). To walk the tab without changing anything use the seed *preview* and the explain drawer.
 
-## 10. Phase 4 (part): Alerts, Incidents, Budgets and the two service accounts
+## 10. Phase 4 (part): Alerts, Incidents, Budgets — Alerts setup
 
 | Tab | Shows |
 |---|---|
-| **Alerts** | Monitoring alert policies, notification channels, uptime checks, templates, coverage and routing; a drafts editor; an adopt flow that proposes cloud0-managed replacements for hand-made policies; the change history. |
-| **Incidents** | Open incidents (severity, link to the console, Snooze), the selected week's alert history with copy-for-weekly-review and CSV export, and active snoozes. |
-| **Budgets** | Billing budgets for the billing account with suggested amounts from your weekly snapshots; create and edit through the same preview flow. |
+| **Alerts** | Monitoring alert policies, notification channels, uptime checks, templates, coverage and routing; the **Changes** section (cloud0's pull requests on the infra repo and their plan/apply status); the change history. |
+| **Incidents** | Open incidents (severity, link to the console), the selected week's alert history with copy-for-weekly-review and CSV export, and snoozes (read-only). |
+| **Budgets** | Billing budgets for the billing account with suggested amounts from your weekly snapshots; managed budgets are created and edited through the same preview flow. |
 
-**Two service accounts.** Keep their keys outside the repo; the repo is public.
+**cloud0 never writes alerting config to GCP.** Every change (alert policy, uptime check, budget) is proposed as **one pull request** on your Terraform infra repository. That repository's CI plans the pull request and applies it on merge, exactly like a hand-made change. Reads (live policies, incidents, coverage, history, uptime checks, budgets, channels) use cloud0's own read-only service account.
+
+**Service account (reads).** Keep any key outside the repo; the repo is public.
 
 | Account | Env var | Used for | Roles |
 |---|---|---|---|
-| reader (read-only) | `GOOGLE_APPLICATION_CREDENTIALS` (or ADC) | every `GET`, BigQuery, Monitoring, Logging, Error Reporting, and read-only previews | `roles/bigquery.jobUser` on `<BIGQUERY_PROJECT>`, `roles/bigquery.dataViewer` on the billing export dataset, and on every project in `CLOUD0_GCP_PROJECTS`: `roles/monitoring.viewer`, `roles/logging.viewer`, `roles/errorreporting.viewer`, `roles/compute.viewer`. |
-| alerts writer | `CLOUD0_ALERTS_CREDENTIALS` | Apply, budget reads and writes, and nothing else | on **every** project in `CLOUD0_GCP_PROJECTS`: `roles/monitoring.alertPolicyEditor`, `roles/monitoring.notificationChannelEditor`, `roles/monitoring.uptimeCheckConfigEditor`, `roles/monitoring.snoozeEditor`; on the billing account `<BILLING_ACCOUNT_ID>`: `roles/billing.costsManager`. Log-match templates (for example "Application error logged") also need `roles/logging.configWriter` on the project, because Cloud Logging checks `logging.notificationRules.create`; without it Apply answers `403 permission_denied` naming that role. |
+| reader (read-only) | `GOOGLE_APPLICATION_CREDENTIALS` (or ADC) | every `GET`, BigQuery, Monitoring, Logging, Error Reporting, budgets and every preview | `roles/bigquery.jobUser` on `<BIGQUERY_PROJECT>`, `roles/bigquery.dataViewer` on the billing export dataset, and on every project in `CLOUD0_GCP_PROJECTS`: `roles/monitoring.viewer`, `roles/logging.viewer`, `roles/errorreporting.viewer`, `roles/compute.viewer`; `roles/billing.viewer` on the billing account for budgets. |
+
+**Writes: a GitHub App on the infra repo.**
+
+1. Create a GitHub App (Settings → Developer settings → GitHub Apps; no webhook needed) with repository permissions **Contents: read & write**, **Pull requests: read & write**, **Checks: read**, **Commit statuses: read** (Metadata: read is implied). Install it on the infra repository only.
+2. Generate a private key (PEM). Note the App id and the installation id (the number at the end of the installation's settings URL).
+3. Set `CLOUD0_IAC_REPO=<owner>/<infra-repo>`, `CLOUD0_GITHUB_APP_ID`, `CLOUD0_GITHUB_APP_INSTALLATION_ID` and `CLOUD0_GITHUB_APP_KEY_FILE=<path to the PEM>`; optionally `CLOUD0_IAC_BRANCH` (default `main`), `CLOUD0_IAC_DIR` (default `gcp/{project}`) and `CLOUD0_IAC_AUTOMERGE` (default `true`). Restart. Without them the tabs are read-only and say which variables are missing.
+4. On Cloud Run: `bash deploy/provision.sh --github-app-key /path/to/key.pem` stores the key in Secret Manager (`cloud0-github-app-key`, mounted as `CLOUD0_GITHUB_APP_KEY_FILE`), and `gh secret set` `CLOUD0_IAC_REPO`, `CLOUD0_GITHUB_APP_ID`, `CLOUD0_GITHUB_APP_INSTALLATION_ID` (provision.sh copies them from `.env` when set).
+
+The infra repo's CI must plan pull requests and post the plan as a pull-request comment from a bot account, with the resource lines (`  # <address> will be created`, `… will be updated in-place`, `… will be destroyed`, `… must be replaced`) and the summary (`Plan: N to add, N to change, N to destroy.` or `No changes.`), and apply on push to the base branch.
+
+**What a pull request contains.** One commit on branch `cloud0/<description>-<UTC timestamp>`, touching only the files of that change, each a Terraform JSON file in the project's root: `cloud0_policy_<key>.tf.json`, `cloud0_uptime_<key>.tf.json`, `cloud0_budget_<key>.tf.json` (one resource each, named `cloud0_<key>`; the key is the template id + instance, or the display name). A live object that is not in the repo yet gets an `import` block, so Terraform adopts it instead of creating a duplicate. Deleting an object deletes its file (only possible once it is in the repo). Enable/disable edits `enabled`. The body says what changes and why, who asked for it in cloud0, and the preview diff. Budgets live in the root of the first project in `CLOUD0_GCP_PROJECTS` and need `CLOUD0_BILLING_ACCOUNT_ID`.
+
+**Auto-merge.** About every 60 seconds (and right after opening a pull request, and whenever the Alerts tab asks) cloud0 checks its open pull requests (branches `cloud0/…`). When every check on the head commit passed and the latest bot plan comment has no `Error`, and every resource in it is a `cloud0_*` resource of type `google_monitoring_alert_policy`, `google_monitoring_uptime_check_config`, `google_billing_budget` or `google_logging_metric` (so it never touches hand-written resources), cloud0 squash-merges it and deletes the branch. Otherwise the pull request stays open and the Changes section says why (`plan_failed`, `merge_blocked: …`). After a merge it shows whether the apply on the base branch succeeded (`applied` / `apply_failed`). `CLOUD0_IAC_AUTOMERGE=false` leaves every merge to a human. On Cloud Run with CPU throttling the background loop only runs while the service handles requests; opening the Alerts tab refreshes it.
+
+**Read-only in cloud0.** Policies, uptime checks and budgets cloud0 does not manage (no `managed-by=cloud0` label / no `cloud0-` budget name, e.g. the hand-written ones in the infra repo's `alerts.tf`) show "Defined in the infra repo" and cannot be edited, adopted or deleted here. Notification channels (they can hold secrets) and snoozes (short-lived) have no Terraform path in cloud0: manage them in the Cloud Console.
 
 Enable the APIs once (replace the placeholders):
 
@@ -253,14 +277,23 @@ gcloud services enable monitoring.googleapis.com --project=<PROJECT_ID>        #
 gcloud services enable billingbudgets.googleapis.com --project=<QUOTA_PROJECT>   # the Billing Budget API
 ```
 
-Example grants (placeholders only):
+**Preview-then-apply safety model.** Every create / update / delete is first **previewed**: the server returns a diff, the infra-repo files it would write, a `gcloud` equivalent (reference only) and a short-lived token (10 minutes). **Open PR** (apply) re-reads the live resource and refuses with `409 preview_stale` if it changed since the preview; deletes also need an explicit confirmation. Every pull request opened is recorded in the change history with status `proposed` and its URL.
+
+### Spend increase alerts (scheduled job)
+
+`POST /api/jobs/spend-check` compares settled spend with the previous period (day-on-day, week-on-week, month-to-date vs the same days of last month), per project and per service. For every increase above `threshold_pct` (default 20 %) and at least `min_amount`, it writes one WARNING log line with `jsonPayload.cloud0_event="spend_increase"`. Put a log-based alert on that to get notified. It honours `CLOUD0_SETTLE_HOURS`, so only settled data is compared. The endpoint is not behind `CLOUD0_PASSWORD`: it accepts only a Google OIDC token whose audience is `CLOUD0_JOBS_AUDIENCE` and whose email is listed in `CLOUD0_JOBS_INVOKERS`. Run it daily with Cloud Scheduler:
 
 ```sh
-gcloud projects add-iam-policy-binding <PROJECT_ID> --member=serviceAccount:<ALERTS_SA_EMAIL> --role=roles/monitoring.alertPolicyEditor
-gcloud billing accounts add-iam-policy-binding <BILLING_ACCOUNT_ID> --member=serviceAccount:<ALERTS_SA_EMAIL> --role=roles/billing.costsManager
+gcloud scheduler jobs create http cloud0-spend-check \
+  --project=<PROJECT_ID> --location=<REGION> --schedule="0 6 * * *" --time-zone=Etc/UTC \
+  --http-method=POST --uri="https://<CLOUD0_HOST>/api/jobs/spend-check" \
+  --headers=Content-Type=application/json \
+  --message-body='{"threshold_pct":20,"min_amount":100,"periods":["day","week","month"]}' \
+  --oidc-service-account-email=<SCHEDULER_SA>@<PROJECT_ID>.iam.gserviceaccount.com \
+  --oidc-token-audience="https://<CLOUD0_HOST>/api/jobs/spend-check"
 ```
 
-**Preview-then-apply safety model.** No change reaches GCP in one step. Every create / update / delete / snooze is first **previewed**: the server returns a diff, a `gcloud` equivalent and a short-lived token (10 minutes). **Apply** re-reads the live resource and refuses with `409 preview_stale` if it changed since the preview; deletes also need an explicit confirmation. New policies are created from templates and labelled `managed-by=cloud0`; hand-made policies are only replaced through the adopt preview, which never deletes the old policy for you. Every applied write is recorded in the change history. Previews work with the reader account; Apply needs `CLOUD0_ALERTS_CREDENTIALS`.
+Set `CLOUD0_JOBS_AUDIENCE` to the same value as `--oidc-token-audience`, and `CLOUD0_JOBS_INVOKERS` to that service account's email.
 
 ### Assign products and labels (Attribution tab)
 
@@ -299,7 +332,7 @@ GO111MODULE=on GOTOOLCHAIN=local /opt/homebrew/bin/go test -count=1 -p 1 ./inter
 cd web && pnpm exec tsc --noEmit && pnpm test && pnpm exec playwright test
 ```
 
-`pnpm` must run on Node 22 (section 2; prefix `/Users/sai/.local/bin` on `PATH`). Playwright starts its own server on a temp DB against real GCP and takes several minutes; it includes `web/e2e/full-tour.spec.ts`, which opens every tab by hash, expects no error banner and checks the Cost By product view. Tests that need `CLOUD0_ALERTS_CREDENTIALS` use it only for read calls and disabled, self-cleaning test objects.
+`pnpm` must run on Node 22 (section 2; prefix `/Users/sai/.local/bin` on `PATH`). Playwright starts its own server on a temp DB against real GCP and takes several minutes; it includes `web/e2e/full-tour.spec.ts`, which opens every tab by hash, expects no error banner and checks the Cost By product view. The opt-in real-GCP write tests of the Monitoring/Budgets clients need `CLOUD0_TEST_ALERTS_WRITER_KEY` and create only disabled, self-cleaning test objects; the server itself never writes alerting config to GCP.
 
 ## Layout
 
@@ -354,12 +387,12 @@ Deployments go only through GitHub Actions; never deploy from a workstation.
 
 ```sh
 # working directory: repo root
-CLOUD0_PASSWORD='<long random password>' bash deploy/provision.sh   # Alerts/Incidents/Budgets read-only on Cloud Run
-bash deploy/provision.sh --alerts-key /path/to/alerts-key.json      # also stores the alerts-writer key so Apply works
+CLOUD0_PASSWORD='<long random password>' bash deploy/provision.sh   # Alerts/Budgets read-only on Cloud Run
+bash deploy/provision.sh --github-app-key /path/to/app-key.pem      # also stores the GitHub App key so Apply opens pull requests
 gh secret set CLOUD0_PASSWORD                                        # change the password (applies on the next deploy)
 ```
 
-It creates the Artifact Registry repo `cloud0`, the Cloud SQL user `cloud0_app` and the database `cloud0` it owns on the shared `ai-agent-db` instance (Postgres 17, private IP), and the Workload Identity provider `cloud0-github`, which accepts only this repo's push and workflow_dispatch runs on `main` and the v0.1 feature branch (`DEPLOY_REFS`) and lets them deploy as the shared `github-actions-deployer` account (no GCP keys are stored in GitHub). It also writes the GitHub repository secrets the deploy reads, because the repo is public: `GCP_PROJECT_ID`, `GCP_PROJECT_NUMBER`, `CLOUD0_GCP_PROJECTS`, `CLOUD0_BIGQUERY_PROJECT`, `CLOUD0_BILLING_EXPORT_TABLE`, `CLOUD0_PASSWORD` (from the environment only, never `.env`), `CLOUD0_DATABASE_URL` (built when it creates the database user; a copy goes to the gitignored `.env.cloudrun`), and, if set, `CLOUD0_BILLING_ACCOUNT_ID` and `CLOUD0_OPENROUTER_API_KEY`. The service runs as the existing read-only `cloud0-reader` (section 10).
+It creates the Artifact Registry repo `cloud0`, the Cloud SQL user `cloud0_app` and the database `cloud0` it owns on the shared `ai-agent-db` instance (Postgres 17, private IP), and the Workload Identity provider `cloud0-github`, which accepts only this repo's push and workflow_dispatch runs on `main` and the v0.1 feature branch (`DEPLOY_REFS`) and lets them deploy as the shared `github-actions-deployer` account (no GCP keys are stored in GitHub). It also writes the GitHub repository secrets the deploy reads, because the repo is public: `GCP_PROJECT_ID`, `GCP_PROJECT_NUMBER`, `CLOUD0_GCP_PROJECTS`, `CLOUD0_BIGQUERY_PROJECT`, `CLOUD0_BILLING_EXPORT_TABLE`, `CLOUD0_PASSWORD` (from the environment only, never `.env`), `CLOUD0_DATABASE_URL` (built when it creates the database user; a copy goes to the gitignored `.env.cloudrun`), and, if set, `CLOUD0_BILLING_ACCOUNT_ID`, `CLOUD0_OPENROUTER_API_KEY`, `CLOUD0_IAC_REPO`, `CLOUD0_GITHUB_APP_ID`, `CLOUD0_GITHUB_APP_INSTALLATION_ID`, `CLOUD0_JOBS_AUDIENCE` and `CLOUD0_JOBS_INVOKERS`. The service runs as the existing read-only `cloud0-reader` (section 10).
 
 **Opening it.** The service URL is public, and `CLOUD0_PASSWORD` guards every page and API call. Open the URL (Cloud Run console, or `gcloud run services describe cloud0 --region us-central1 --format='value(status.url)'`): cloud0's sign-in page asks for the `CLOUD0_PASSWORD` value, then keeps you signed in for 30 days. The deploy refuses to run without the secret and fails if a request without the password gets anything but `401`.
 

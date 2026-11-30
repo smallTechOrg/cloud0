@@ -12,7 +12,8 @@ import (
 	"github.com/smallTechOrg/cloud0/internal/store"
 )
 
-// EngineDeps are the collaborators of the preview/apply engine.
+// EngineDeps are the collaborators of the preview/apply engine. The GCP
+// clients are only read; Apply proposes the change on the infra repo (IaC).
 type EngineDeps struct {
 	Builder  Builder
 	Policies PolicyClient
@@ -24,6 +25,16 @@ type EngineDeps struct {
 	Store    *store.Store // change_history; nil → apply succeeds with a warning
 	Now      func() time.Time
 	Actor    string // default "local-user"
+
+	// IaC is the infra repository; nil → Apply answers ErrNotConfigured.
+	IaC IaCRepo
+	// BillingAccount is the billing account id budgets belong to.
+	BillingAccount string
+	// BudgetProject is the project whose Terraform root holds the budgets
+	// (budgets are billing-account wide); default: the budget's first project.
+	BudgetProject string
+	// OnProposed is called after a pull request was opened (kicks the tracker).
+	OnProposed func()
 }
 
 type engine struct {
@@ -109,9 +120,9 @@ func (e *engine) Preview(ctx context.Context, req PreviewRequest) (Preview, erro
 	case TargetBudget:
 		p, err = e.previewBudget(ctx, req)
 	case TargetSnooze:
-		p, err = e.previewSnooze(ctx, req)
+		return Preview{}, fmt.Errorf("%w: %s", ErrReadOnly, ReadOnlySnoozes)
 	case TargetChannel:
-		p, err = e.previewChannel(ctx, req)
+		return Preview{}, fmt.Errorf("%w: %s", ErrReadOnly, ReadOnlyChannels)
 	default:
 		return Preview{}, engInvalid("unknown kind %q", req.Kind)
 	}
@@ -123,6 +134,18 @@ func (e *engine) Preview(ctx context.Context, req PreviewRequest) (Preview, erro
 		p.requiresConfirm = true
 	}
 	p.currentHash = engCurrentHash(p.current)
+	var files []IaCFile
+	if e.d.IaC != nil {
+		fs, err := e.iacFiles(ctx, p)
+		switch {
+		case err == nil:
+			files = fs
+		case errors.Is(err, ErrInvalidParams) || errors.Is(err, ErrReadOnly):
+			return Preview{}, err
+		default:
+			p.warnings = append(p.warnings, fmt.Sprintf("Could not read the infra repo to show the files this change writes: %v", err))
+		}
+	}
 	p.token, p.hash = engToken(p)
 	p.expires = e.d.Now().Add(engTokenTTL)
 	p.warnings = engDedupe(p.warnings)
@@ -144,7 +167,15 @@ func (e *engine) Preview(ctx context.Context, req PreviewRequest) (Preview, erro
 		Gcloud:          e.gcloud(p),
 		Warnings:        p.warnings,
 		RequiresConfirm: p.requiresConfirm,
+		IaCFiles:        engFilesOrEmpty(files),
 	}, nil
+}
+
+func engFilesOrEmpty(f []IaCFile) []IaCFile {
+	if f == nil {
+		return []IaCFile{}
+	}
+	return f
 }
 
 func engNullable(raw json.RawMessage) json.RawMessage {
@@ -185,18 +216,6 @@ func (e *engine) readCurrent(ctx context.Context, p *engPending) (json.RawMessag
 			return v.RawJSON, nil
 		}
 		return engMust(v), nil
-	case TargetSnooze:
-		s, err := e.findSnooze(ctx, p.target)
-		if err != nil {
-			return nil, err
-		}
-		return engSnoozeJSON(s), nil
-	case TargetChannel:
-		c, err := e.findChannel(ctx, p.target)
-		if err != nil {
-			return nil, err
-		}
-		return engChannelJSON(c), nil
 	}
 	return nil, engInvalid("unknown kind %q", p.kind)
 }
@@ -206,50 +225,6 @@ func engPolicyRaw(v PolicyView) json.RawMessage {
 		return v.RawJSON
 	}
 	return engMust(v)
-}
-
-func engSnoozeJSON(s Snooze) json.RawMessage {
-	return engMust(map[string]any{
-		"name":        s.Name,
-		"displayName": s.DisplayName,
-		"criteria":    map[string]any{"policies": s.PolicyNames},
-		"interval":    map[string]any{"startTime": s.StartTime.UTC().Format(time.RFC3339), "endTime": s.EndTime.UTC().Format(time.RFC3339)},
-	})
-}
-
-func engChannelJSON(c Channel) json.RawMessage {
-	var m map[string]any
-	if json.Unmarshal(engMust(c), &m) != nil {
-		return engMust(c)
-	}
-	delete(m, "warnings") // derived, not part of the resource
-	return engMust(m)
-}
-
-func (e *engine) findSnooze(ctx context.Context, name string) (Snooze, error) {
-	list, err := e.d.Snoozes.List(ctx, engProjectOf(name))
-	if err != nil {
-		return Snooze{}, err
-	}
-	for _, s := range list {
-		if s.Name == name {
-			return s, nil
-		}
-	}
-	return Snooze{}, fmt.Errorf("%w: snooze %s", ErrNotFound, name)
-}
-
-func (e *engine) findChannel(ctx context.Context, name string) (Channel, error) {
-	list, err := e.d.Channels.List(ctx, engProjectOf(name))
-	if err != nil {
-		return Channel{}, err
-	}
-	for _, c := range list {
-		if c.Name == name {
-			return c, nil
-		}
-	}
-	return Channel{}, fmt.Errorf("%w: channel %s", ErrNotFound, name)
 }
 
 // channelWarnings checks each channel resource name against the live list.
@@ -289,5 +264,5 @@ func (e *engine) channelWarnings(ctx context.Context, names []string) []string {
 	return out
 }
 
-// errIsNotConfigured reports whether err means the alerts credentials are missing.
+// engNotConfigured reports whether err means the infra repo is not configured.
 func engNotConfigured(err error) bool { return errors.Is(err, ErrNotConfigured) }

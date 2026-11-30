@@ -1,0 +1,188 @@
+package httpapi
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"math"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/smallTechOrg/cloud0/internal/billing"
+	"github.com/smallTechOrg/cloud0/internal/oidc"
+	"github.com/smallTechOrg/cloud0/internal/spendcheck"
+)
+
+// jobsPrefix is outside /api/v1 and outside the password gate: job endpoints
+// are called by Cloud Scheduler with a Google OIDC ID token instead.
+const jobsPrefix = "/api/jobs"
+
+const (
+	maxJobsBodyBytes   = 64 << 10
+	jobsNotConfigHint  = "Set CLOUD0_JOBS_AUDIENCE (the audience Cloud Scheduler puts in its OIDC token, e.g. this endpoint's URL) and CLOUD0_JOBS_INVOKERS (comma-separated service-account emails allowed to call it), then restart."
+	jobsAuthHint       = "Call it from Cloud Scheduler with an OIDC token: --oidc-service-account-email=<an email in CLOUD0_JOBS_INVOKERS> --oidc-token-audience=<CLOUD0_JOBS_AUDIENCE>."
+	defaultThresholdPc = 20
+)
+
+// TokenVerifier checks a Google ID token (oidc.Verifier in production).
+type TokenVerifier interface {
+	Verify(ctx context.Context, raw string) (oidc.Claims, error)
+}
+
+// JobsDeps wires /api/jobs/*. Fetcher nil means BigQuery is unavailable
+// (spend-check answers 503); Stdout nil means os.Stdout.
+type JobsDeps struct {
+	Verifier TokenVerifier
+	Fetcher  spendcheck.Fetcher
+	Stdout   io.Writer
+}
+
+func (d Deps) registerJobs(r *router) {
+	r.handle(http.MethodPost, jobsPrefix+"/spend-check", d.handleSpendCheck)
+	r.mux.Handle(jobsPrefix+"/", wrap(r.deps.Logger, func(_ http.ResponseWriter, req *http.Request) *APIError {
+		return ErrNotFound("No job at " + req.URL.Path + ".")
+	}))
+}
+
+func errJobsUnauthorized(msg string) *APIError {
+	return (&APIError{Status: http.StatusUnauthorized, Code: "unauthorized", Message: msg}).WithHint(jobsAuthHint)
+}
+
+// authorizeJob verifies the bearer ID token: signature, issuer, audience,
+// expiry (oidc.Verifier), then a verified email listed in CLOUD0_JOBS_INVOKERS.
+func (d Deps) authorizeJob(r *http.Request) (string, *APIError) {
+	authz := r.Header.Get("Authorization")
+	scheme, tok, ok := strings.Cut(authz, " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") || strings.TrimSpace(tok) == "" {
+		return "", errJobsUnauthorized("A Google OIDC bearer token is required.")
+	}
+	c, err := d.Jobs.Verifier.Verify(r.Context(), strings.TrimSpace(tok))
+	if err != nil {
+		if errors.Is(err, oidc.ErrInvalidToken) {
+			return "", errJobsUnauthorized("The OIDC token was rejected: " + strings.TrimPrefix(err.Error(), "oidc: invalid token: ") + ".")
+		}
+		return "", (&APIError{Status: http.StatusServiceUnavailable, Code: "jobs_auth_unavailable",
+			Message: "Google's token signing keys could not be loaded.", Cause: err}).WithHint("Retry; the server needs outbound HTTPS to www.googleapis.com.")
+	}
+	if !c.EmailVerified || c.Email == "" {
+		return "", errJobsUnauthorized("The OIDC token carries no verified email.")
+	}
+	for _, e := range d.Config.JobsInvokers {
+		if strings.EqualFold(e, c.Email) {
+			return c.Email, nil
+		}
+	}
+	return "", errJobsUnauthorized("This caller is not in CLOUD0_JOBS_INVOKERS.")
+}
+
+type spendCheckBody struct {
+	ThresholdPct *float64 `json:"threshold_pct"`
+	MinAmount    *float64 `json:"min_amount"`
+	Periods      []string `json:"periods"`
+}
+
+func (b spendCheckBody) resolve() (float64, float64, []string, *APIError) {
+	x, min := float64(defaultThresholdPc), 0.0
+	if b.ThresholdPct != nil {
+		x = *b.ThresholdPct
+		if !(x > 0 && x <= 10000) || math.IsNaN(x) {
+			return 0, 0, nil, ErrInvalidRequest("threshold_pct must be greater than 0 and at most 10000.")
+		}
+	}
+	if b.MinAmount != nil {
+		min = *b.MinAmount
+		if !(min >= 0) || math.IsInf(min, 0) {
+			return 0, 0, nil, ErrInvalidRequest("min_amount must be 0 or more.")
+		}
+	}
+	periods := spendcheck.AllPeriods
+	if b.Periods != nil {
+		if len(b.Periods) == 0 {
+			return 0, 0, nil, ErrInvalidRequest("periods must not be empty; omit it to check day, week and month.")
+		}
+		seen := map[string]bool{}
+		periods = nil
+		for _, p := range b.Periods {
+			if !spendcheck.ValidPeriod(p) {
+				return 0, 0, nil, ErrInvalidRequest("periods may only contain day, week and month.")
+			}
+			if !seen[p] {
+				seen[p] = true
+				periods = append(periods, p)
+			}
+		}
+	}
+	return x, min, periods, nil
+}
+
+func (d Deps) handleSpendCheck(w http.ResponseWriter, r *http.Request) *APIError {
+	if !d.Config.JobsConfigured() || d.Jobs == nil || d.Jobs.Verifier == nil {
+		return (&APIError{Status: http.StatusServiceUnavailable, Code: "jobs_not_configured",
+			Message: "Scheduled jobs are not configured on this server."}).WithHint(jobsNotConfigHint)
+	}
+	caller, aerr := d.authorizeJob(r)
+	if aerr != nil {
+		return aerr
+	}
+	var body spendCheckBody
+	if aerr := decodeJobsBody(w, r, &body); aerr != nil {
+		return aerr
+	}
+	x, min, periods, aerr := body.resolve()
+	if aerr != nil {
+		return aerr
+	}
+	if d.Jobs.Fetcher == nil {
+		return (&APIError{Status: http.StatusServiceUnavailable, Code: "bigquery_unavailable",
+			Message: "The billing export cannot be queried: the BigQuery client failed to start."}).
+			WithHint("Check GET /api/v1/health (bigquery) and the startup log, fix the BigQuery setup, then restart.")
+	}
+	res, err := spendcheck.Run(r.Context(), d.Jobs.Fetcher, spendcheck.Request{
+		Now: d.now(), Settle: time.Duration(d.Config.SettleHours) * time.Hour, Periods: periods,
+		Projects: d.Config.Projects, ThresholdPct: x, MinAmount: min, Currency: d.Config.Currency,
+	})
+	if err != nil {
+		f := billing.Classify(err)
+		return (&APIError{Status: http.StatusBadGateway, Code: string(f.Code), Message: "The billing export query failed: " + f.Message, Cause: err}).WithHint(f.Hint)
+	}
+	out := d.Jobs.Stdout
+	if out == nil {
+		out = os.Stdout
+	}
+	if err := spendcheck.WriteLogLines(out, res.Findings); err != nil && d.Logger != nil {
+		d.Logger.ErrorContext(r.Context(), "jobs.spend_check.log", slog.String("error", err.Error()))
+	}
+	if d.Logger != nil {
+		d.Logger.InfoContext(r.Context(), "jobs.spend_check", slog.String("caller", caller),
+			slog.Int("findings", len(res.Findings)), slog.Int("checked", res.Checked))
+	}
+	writeJSON(w, http.StatusOK, res)
+	return nil
+}
+
+// decodeJobsBody reads at most one JSON object (≤ 64 KiB, no unknown
+// fields); an empty body leaves v at its zero value (all defaults).
+func decodeJobsBody(w http.ResponseWriter, r *http.Request, v any) *APIError {
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxJobsBodyBytes))
+	if err != nil {
+		return ErrInvalidRequest("The request body is larger than 64 KiB.")
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return ErrInvalidRequest("The request body is not valid JSON for this endpoint.").
+			WithHint(`Send {"threshold_pct": 20, "min_amount": 100, "periods": ["day", "week", "month"]} (every field optional).`)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return ErrInvalidRequest("The request body must contain exactly one JSON object.")
+	}
+	return nil
+}

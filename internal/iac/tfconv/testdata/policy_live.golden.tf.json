@@ -1,0 +1,51 @@
+{
+  "//": "Managed by cloud0. Edit through cloud0 or by hand; cloud0 rewrites this file on its next change.",
+  "import": [
+    {
+      "id": "projects/proj-a/alertPolicies/333",
+      "to": "google_monitoring_alert_policy.cloud0_vm_cpu_high"
+    }
+  ],
+  "resource": {
+    "google_monitoring_alert_policy": {
+      "cloud0_vm_cpu_high": {
+        "combiner": "OR",
+        "conditions": [
+          {
+            "condition_threshold": {
+              "aggregations": [
+                {
+                  "alignment_period": "60s",
+                  "per_series_aligner": "ALIGN_MEAN"
+                }
+              ],
+              "comparison": "COMPARISON_GT",
+              "duration": "300s",
+              "filter": "metric.type=\"compute.googleapis.com/instance/cpu/utilization\" AND resource.type=\"gce_instance\"",
+              "threshold_value": 0.8,
+              "trigger": {
+                "count": 1
+              }
+            },
+            "display_name": "CPU > 80% for $${duration}"
+          }
+        ],
+        "display_name": "cloud0: VM CPU high",
+        "documentation": {
+          "content": "Value is %%{value}; see $${link}.",
+          "mime_type": "text/markdown"
+        },
+        "enabled": false,
+        "notification_channels": [
+          "projects/proj-a/notificationChannels/111"
+        ],
+        "project": "proj-a",
+        "severity": "WARNING",
+        "user_labels": {
+          "cloud0-template": "vm_cpu_high",
+          "managed-by": "cloud0"
+        }
+      }
+    }
+  }
+}

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"google.golang.org/api/cloudresourcemanager/v3"
-	"google.golang.org/api/option"
 
 	"github.com/smallTechOrg/cloud0/internal/alerting"
 	"github.com/smallTechOrg/cloud0/internal/alerting/budgets"
@@ -16,18 +15,22 @@ import (
 	"github.com/smallTechOrg/cloud0/internal/attribution"
 	"github.com/smallTechOrg/cloud0/internal/config"
 	"github.com/smallTechOrg/cloud0/internal/httpapi"
+	"github.com/smallTechOrg/cloud0/internal/iac"
+	"github.com/smallTechOrg/cloud0/internal/iac/github"
 	"github.com/smallTechOrg/cloud0/internal/isoweek"
 	"github.com/smallTechOrg/cloud0/internal/labeler"
 	"github.com/smallTechOrg/cloud0/internal/store"
 )
 
-// buildAlerts wires the /alerts and /budgets endpoints. Reads use the reader
-// credentials (ADC); every write uses CLOUD0_ALERTS_CREDENTIALS. A client that
-// cannot be built is logged and leaves its endpoints answering with the
-// classified error; the server always starts.
+// buildAlerts wires the /alerts and /budgets endpoints. Every GCP call is a
+// read with the service's own credentials (ADC). cloud0 never writes alerting
+// config to GCP: Apply opens a pull request on the Terraform infra repo through
+// a GitHub App (CLOUD0_IAC_REPO, CLOUD0_GITHUB_APP_*), and a background tracker
+// auto-merges the safe ones. A client that cannot be built is logged and
+// leaves its endpoints answering with the classified error; the server always
+// starts.
 func buildAlerts(ctx context.Context, cfg config.Config, st *store.Store, logger *slog.Logger, onClose func(func())) *httpapi.AlertsDeps {
-	creds := monclient.CredsFromEnv()
-	writable := creds.Writer != nil
+	creds := monclient.Creds{} // reads only
 	fail := func(what string, err error) *httpapi.AlertsDeps {
 		logger.Error("alerts."+what, slog.String("error", err.Error()))
 		return nil
@@ -54,15 +57,11 @@ func buildAlerts(ctx context.Context, cfg config.Config, st *store.Store, logger
 		return fail("incidents_client", err)
 	}
 
-	var budgetOpts []option.ClientOption
-	if p := strings.TrimSpace(os.Getenv(monclient.EnvAlertsCredentials)); p != "" {
-		budgetOpts = append(budgetOpts, option.WithCredentialsFile(p))
-	}
 	quotaProject := ""
 	if len(cfg.Projects) > 0 {
 		quotaProject = cfg.Projects[0]
 	}
-	bc, err := budgets.New(ctx, cfg.BillingAccountID, quotaProject, budgetOpts...)
+	bc, err := budgets.New(ctx, cfg.BillingAccountID, quotaProject)
 	if err != nil {
 		return fail("budgets_client", err)
 	}
@@ -70,18 +69,21 @@ func buildAlerts(ctx context.Context, cfg config.Config, st *store.Store, logger
 
 	builder := alerting.NewBuilder()
 	router := alerting.NewRouter(st, channels, cfg.Projects)
-	engine := alerting.NewEngine(alerting.EngineDeps{
+	engDeps := alerting.EngineDeps{
 		Builder: builder, Policies: policies, Channels: channels, Uptime: uptime, Snoozes: snoozes,
 		Budgets: bc, Router: router, Store: st, Now: time.Now,
-	})
-	adopter := alerting.NewAdopter(alerting.AdoptDeps{
-		Builder: builder, Policies: policies, Budgets: bc, Engine: engine, Router: router,
-		Projects: cfg.Projects, Now: time.Now,
-	})
+		BillingAccount: cfg.BillingAccountID, BudgetProject: quotaProject,
+	}
+	repo, tracker := buildIaC(ctx, cfg, logger)
+	if repo != nil {
+		engDeps.IaC = repo
+		engDeps.OnProposed = tracker.Kick
+	}
+	engine := alerting.NewEngine(engDeps)
 
 	deps := &httpapi.AlertsDeps{
-		Writable: writable, Builder: builder, Policies: policies, Channels: channels, Uptime: uptime,
-		Incidents: incidents, Snoozes: snoozes, Budgets: bc, Engine: engine, Adopter: adopter, Router: router,
+		Writable: repo != nil, Builder: builder, Policies: policies, Channels: channels, Uptime: uptime,
+		Incidents: incidents, Snoozes: snoozes, Budgets: bc, Engine: engine, Router: router,
 		History: alerting.NewHistoryProvider(incidents, cfg.Projects, func(week string) (time.Time, time.Time, error) {
 			w, err := isoweek.Parse(week)
 			if err != nil {
@@ -92,14 +94,42 @@ func buildAlerts(ctx context.Context, cfg config.Config, st *store.Store, logger
 		}, time.Now),
 		Suggestions: budgets.NewSuggesterWithBudgets(st, "target.monthly_total", time.Now, bc),
 	}
+	if tracker != nil {
+		deps.Changes = tracker
+	}
 	if inv, err := monclient.NewInventory(ctx, cfg.Projects, creds, policies); err != nil {
 		logger.Error("alerts.inventory_client", slog.String("error", err.Error()))
 	} else {
 		deps.Coverage = alerting.NewCoverageProvider(inv)
 		onClose(func() { _ = inv.Close() })
 	}
-	logger.Info("alerts.ready", slog.Bool("writable", writable))
+	logger.Info("alerts.ready", slog.Bool("writable", repo != nil), slog.String("writes", "iac_pull_request"))
 	return deps
+}
+
+// buildIaC builds the infra-repo client and starts the pull-request tracker
+// when the GitHub App is configured; (nil, nil) otherwise, with the missing
+// variables logged. The key file's path and content are never logged.
+func buildIaC(ctx context.Context, cfg config.Config, logger *slog.Logger) (*iac.Repo, *iac.Tracker) {
+	if missing := cfg.IaCMissing(); len(missing) > 0 {
+		logger.Info("iac.disabled", slog.String("missing", strings.Join(missing, ",")))
+		return nil, nil
+	}
+	key, err := github.LoadKey(cfg.GitHubAppKeyFile)
+	if err != nil {
+		logger.Error("iac.github_key", slog.String("error", err.Error()))
+		return nil, nil
+	}
+	gh, err := github.New(github.Config{AppID: cfg.GitHubAppID, InstallationID: cfg.GitHubInstallationID, PrivateKeyPEM: key, Repo: cfg.IaCRepo})
+	if err != nil {
+		logger.Error("iac.github_client", slog.String("error", err.Error()))
+		return nil, nil
+	}
+	repo := iac.NewRepo(gh, cfg.IaCBranch, cfg.IaCDir, time.Now)
+	tracker := iac.NewTracker(gh, iac.TrackerConfig{Base: cfg.IaCBranch, Automerge: cfg.IaCAutomerge, Logger: logger})
+	go tracker.Run(ctx)
+	logger.Info("iac.ready", slog.String("repo", cfg.IaCRepo), slog.String("branch", cfg.IaCBranch), slog.Bool("automerge", cfg.IaCAutomerge))
+	return repo, tracker
 }
 
 // projectNumbers maps project numbers to ids (the Budgets API returns numbers).

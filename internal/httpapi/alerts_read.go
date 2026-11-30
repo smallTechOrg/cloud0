@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	alertsSetupHint        = "Set CLOUD0_ALERTS_CREDENTIALS to the cloud0-alerts service-account key path and restart — see README → Alerts setup"
+	alertsUnavailableHint  = "The Cloud Monitoring clients could not be created at startup: check the server log and the service account's roles/monitoring.viewer, then restart."
 	unverifiedEmailWarning = "Email channel is not verified: notifications may not be delivered. Open the channel in the console and verify the address."
 	noBudgetChannelWarning = "No monitoring notification channels: alerts go to billing admins by email only."
 	routingSettingPrefix   = "alerts.routing."
@@ -38,6 +38,7 @@ func (d Deps) registerAlertsRead(r *router) {
 	r.handle(http.MethodGet, apiPrefix+"/alerts/history", d.handleAlertsHistory)
 	r.handle(http.MethodGet, apiPrefix+"/alerts/coverage", d.handleAlertsCoverage)
 	r.handle(http.MethodGet, apiPrefix+"/alerts/snoozes", d.handleAlertsSnoozes)
+	r.handle(http.MethodGet, apiPrefix+"/alerts/changes", d.handleAlertsChanges)
 	r.handle(http.MethodGet, apiPrefix+"/alerts/routing", d.handleAlertsRoutingGet)
 	r.handle(http.MethodPut, apiPrefix+"/alerts/routing", d.handleAlertsRoutingPut)
 	r.handle(http.MethodGet, apiPrefix+"/budgets", d.handleBudgets)
@@ -47,24 +48,33 @@ func (d Deps) registerAlertsRead(r *router) {
 
 // ---- shared helpers ----------------------------------------------------------
 
-func errAlertsNotConfigured() *APIError {
+// errAlertsUnavailable answers a read endpoint whose GCP client is missing.
+func errAlertsUnavailable() *APIError {
 	return (&APIError{Status: http.StatusServiceUnavailable, Code: "alerts_not_configured",
-		Message: "Alerts credentials are not configured."}).WithHint(alertsSetupHint)
+		Message: "Alerts are not available on this server."}).WithHint(alertsUnavailableHint)
 }
 
-// alertsReader is the 503 gate of reader-credential endpoints: Alerts wiring
-// present and the named dependency non-nil.
+// errWritesNotConfigured answers Apply when the infra repo is not configured.
+func (d Deps) errWritesNotConfigured() *APIError {
+	return (&APIError{Status: http.StatusServiceUnavailable, Code: "alerts_not_configured",
+		Message: "Alert changes go through pull requests on the infra repo, which is not configured on this server."}).WithHint(d.iacHint())
+}
+
+// iacHint says how to enable writes: which variables are missing.
+func (d Deps) iacHint() string {
+	missing := d.Config.IaCMissing()
+	if len(missing) == 0 {
+		return "Changes are opened as pull requests on " + d.Config.IaCRepo + "; check that the GitHub App is installed there and the server log."
+	}
+	return "cloud0 never writes alerting config to GCP: it opens pull requests on the Terraform infra repo. Set " +
+		strings.Join(missing, ", ") + " (a GitHub App installed on that repo) and restart — see README → Alerts setup."
+}
+
+// alertsReader is the 503 gate of read endpoints: Alerts wiring present and
+// the named dependency non-nil.
 func (d Deps) alertsReader(dep bool) *APIError {
 	if d.Alerts == nil || !dep {
-		return errAlertsNotConfigured()
-	}
-	return nil
-}
-
-// alertsWriter is the gate of endpoints that need the alerts credentials.
-func (d Deps) alertsWriter(dep bool) *APIError {
-	if d.Alerts == nil || !d.Alerts.Writable || !dep {
-		return errAlertsNotConfigured()
+		return errAlertsUnavailable()
 	}
 	return nil
 }
@@ -80,11 +90,16 @@ func (d Deps) alertHint(code, msg string) *string {
 	var h string
 	switch code {
 	case "alerts_not_configured":
-		h = alertsSetupHint
+		h = d.iacHint()
+	case "read_only":
+		h = "cloud0 only changes objects it manages (label managed-by=cloud0, or budgets named cloud0-…); change this one in the infra repo or the console."
 	case "permission_denied":
 		h = "Grant the role named in the message to the cloud0 service account (reads need roles/monitoring.viewer), then retry."
-		if strings.Contains(msg, "billing") {
-			h = "Grant roles/billing.costsManager to the cloud0-alerts service account on the billing account, then retry."
+		switch {
+		case strings.Contains(msg, "GitHub"):
+			h = "Install the GitHub App on " + d.Config.IaCRepo + " with Contents and Pull requests (read & write), Checks and Commit statuses (read), then retry."
+		case strings.Contains(msg, "billing"):
+			h = "Grant roles/billing.viewer to the cloud0 service account on the billing account, then retry."
 		}
 	case "preview_stale":
 		h = "Run preview again and review the new diff."
@@ -269,11 +284,52 @@ func (d Deps) listChannels(ctx context.Context) ([]alerting.Channel, []error) {
 // ---- status ------------------------------------------------------------------
 
 func (d Deps) handleAlertsStatus(w http.ResponseWriter, r *http.Request) *APIError {
+	writable := d.Alerts != nil && d.Alerts.Writable
+	writes := map[string]any{
+		"mode":       "iac_pull_request",
+		"configured": writable,
+		"repo":       d.Config.IaCRepo,
+		"branch":     d.Config.IaCBranch,
+		"dir":        d.Config.IaCDir,
+		"automerge":  d.Config.IaCAutomerge,
+		"missing":    nz(d.Config.IaCMissing()),
+		"hint":       d.iacHint(),
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"alerts_configured":          d.Alerts != nil && d.Alerts.Writable,
+		"alerts_configured":          writable,
 		"billing_account_configured": d.Config.BillingAccountID != "",
 		"projects":                   nz(slices.Clone(d.Config.Projects)),
+		"writes":                     writes,
 		"generated_at":               d.now().Truncate(time.Second),
+	})
+	return nil
+}
+
+// ---- changes (cloud0 pull requests on the infra repo) -------------------------
+
+func (d Deps) handleAlertsChanges(w http.ResponseWriter, r *http.Request) *APIError {
+	if d.Alerts == nil || d.Alerts.Changes == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"configured": false, "repo": d.Config.IaCRepo, "repo_url": "", "automerge": d.Config.IaCAutomerge,
+			"missing": nz(d.Config.IaCMissing()), "hint": d.iacHint(),
+			"open": []alerting.ChangeView{}, "recent": []alerting.ChangeView{}, "checked_at": nil, "error": "",
+			"generated_at": d.now().Truncate(time.Second),
+		})
+		return nil
+	}
+	res, err := d.Alerts.Changes.Changes(r.Context())
+	if err != nil {
+		return d.alertErr(err)
+	}
+	for _, list := range [][]alerting.ChangeView{res.Open, res.Recent} {
+		for i := range list {
+			list[i].Resources = nz(list[i].Resources)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"configured": res.Configured, "repo": res.Repo, "repo_url": res.RepoURL, "automerge": res.Automerge,
+		"missing": nz(res.Missing), "hint": "", "open": nz(res.Open), "recent": nz(res.Recent),
+		"checked_at": res.CheckedAt, "error": res.Error, "generated_at": d.now().Truncate(time.Second),
 	})
 	return nil
 }
@@ -831,7 +887,7 @@ func (d Deps) handleAlertsRoutingPut(w http.ResponseWriter, r *http.Request) *AP
 // ---- budgets -----------------------------------------------------------------
 
 func (d Deps) handleBudgets(w http.ResponseWriter, r *http.Request) *APIError {
-	if aerr := d.alertsWriter(d.Alerts != nil && d.Alerts.Budgets != nil); aerr != nil {
+	if aerr := d.alertsReader(d.Alerts != nil && d.Alerts.Budgets != nil); aerr != nil {
 		return aerr
 	}
 	list, err := d.Alerts.Budgets.List(r.Context())
@@ -865,7 +921,7 @@ func (d Deps) handleBudgets(w http.ResponseWriter, r *http.Request) *APIError {
 }
 
 func (d Deps) handleBudgetSuggestions(w http.ResponseWriter, r *http.Request) *APIError {
-	if aerr := d.alertsWriter(d.Alerts != nil && d.Alerts.Suggestions != nil); aerr != nil {
+	if aerr := d.alertsReader(d.Alerts != nil && d.Alerts.Suggestions != nil); aerr != nil {
 		return aerr
 	}
 	list, err := d.Alerts.Suggestions.Suggestions(r.Context())
