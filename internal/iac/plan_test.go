@@ -69,3 +69,10 @@ func TestSafeToMerge(t *testing.T) {
 		}
 	}
 }
+
+func TestSafeToMergeRefusesTruncatedPlan(t *testing.T) {
+	p := ParsePlan("**Plan: 0 to add, 1 to change, 0 to destroy.**\n```\n  # google_monitoring_alert_policy.cloud0_x will be updated in-place\n… (truncated)\n```")
+	if ok, why := p.SafeToMerge(); ok || !strings.Contains(why, "truncated") {
+		t.Fatalf("truncated plan must not be merged: ok=%v why=%q", ok, why)
+	}
+}

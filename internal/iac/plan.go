@@ -36,6 +36,9 @@ type Plan struct {
 	Import    int
 	Changes   []PlanChange
 	HasError  bool
+	// Truncated: the CI cut the resource list short (the comment says so), so
+	// unlisted resources may change too.
+	Truncated bool
 }
 
 var (
@@ -48,6 +51,7 @@ var (
 func ParsePlan(text string) Plan {
 	var p Plan
 	p.HasError = strings.Contains(text, "Error")
+	p.Truncated = strings.Contains(text, "(truncated)")
 	if m := planSummaryRe.FindStringSubmatch(text); m != nil {
 		p.Found = true
 		p.Summary = strings.TrimSpace(m[0]) + "."
@@ -100,6 +104,9 @@ func (p Plan) SafeToMerge() (bool, string) {
 	}
 	if !p.Found {
 		return false, "the plan comment has no \"Plan:\" or \"No changes.\" summary"
+	}
+	if p.Truncated {
+		return false, "the plan comment's resource list was truncated, so not every change could be checked"
 	}
 	if p.Add+p.Change+p.Destroy+p.Import > 0 && len(p.Changes) == 0 {
 		return false, "the plan summary counts changes but lists no resources (truncated comment?)"
