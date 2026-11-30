@@ -67,7 +67,7 @@ func newJobsEnv(t *testing.T, cfg config.Config, withFetcher bool) *jobsEnv {
 	t.Helper()
 	is := oidctest.New()
 	t.Cleanup(is.Close)
-	v := oidc.NewGoogle(cfg.JobsAudience)
+	v := oidc.NewGoogle(cfg.JobsAudiences...)
 	v.JWKSURL = is.URL()
 	v.Now = func() time.Time { return jobsNow }
 	env := &jobsEnv{is: is, stdout: &bytes.Buffer{}, fetch: &fakeSpend{}}

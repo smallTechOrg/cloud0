@@ -285,14 +285,15 @@ func TestLoad_IaCFullAndPartial(t *testing.T) {
 	m["CLOUD0_GITHUB_APP_ID"] = "123"
 	m["CLOUD0_GITHUB_APP_INSTALLATION_ID"] = "456"
 	m["CLOUD0_GITHUB_APP_KEY_FILE"] = "/secrets/github/key.pem"
-	m["CLOUD0_JOBS_AUDIENCE"] = "https://cloud0.example.com/api/jobs/spend-check"
+	m["CLOUD0_JOBS_AUDIENCE"] = "https://cloud0.example.com/api/jobs/spend-check, https://cloud0.example.com/api/jobs/refresh,"
 	m["CLOUD0_JOBS_INVOKERS"] = "scheduler@p.iam.gserviceaccount.com, other@p.iam.gserviceaccount.com"
 	cfg, err := Load(env(m))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !cfg.IaCConfigured() || cfg.IaCAutomerge || cfg.GitHubAppID != 123 || cfg.GitHubInstallationID != 456 || cfg.IaCBranch != "release/prod" ||
-		cfg.IaCProjectDir("p1") != "terraform/p1" || !cfg.JobsConfigured() || len(cfg.JobsInvokers) != 2 {
+		cfg.IaCProjectDir("p1") != "terraform/p1" || !cfg.JobsConfigured() || len(cfg.JobsInvokers) != 2 ||
+		len(cfg.JobsAudiences) != 2 || cfg.JobsAudiences[1] != "https://cloud0.example.com/api/jobs/refresh" {
 		t.Fatalf("cfg: %+v", cfg)
 	}
 	r := cfg.Redacted()

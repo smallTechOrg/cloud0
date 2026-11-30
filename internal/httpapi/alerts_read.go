@@ -221,7 +221,7 @@ func maskEmail(a string) string {
 func normChannel(c alerting.Channel) alerting.Channel {
 	if c.Type == "email" {
 		c.Address = maskEmail(c.Address)
-		if c.VerificationStatus != "VERIFIED" && !slices.Contains(c.Warnings, unverifiedEmailWarning) {
+		if alerting.IsUnverified(c.VerificationStatus) && !slices.Contains(c.Warnings, unverifiedEmailWarning) {
 			c.Warnings = append(slices.Clone(c.Warnings), unverifiedEmailWarning)
 		}
 	} else if strings.Contains(c.Address, "@") {
@@ -791,7 +791,7 @@ func (d Deps) routingResponse(r *http.Request) (map[string]any, *APIError) {
 			warnings = append(warnings, "No notification channel is routed for severity "+sev+": its alerts would notify nobody.")
 		}
 		for _, n := range routing[sev] {
-			if c, ok := byName[n]; ok && c.Type == "email" && c.VerificationStatus != "VERIFIED" {
+			if c, ok := byName[n]; ok && c.Type == "email" && alerting.IsUnverified(c.VerificationStatus) {
 				warnings = append(warnings, "Channel "+c.DisplayName+" ("+c.Project+") routed for "+sev+" is an UNVERIFIED email channel: notifications may not be delivered.")
 			}
 		}

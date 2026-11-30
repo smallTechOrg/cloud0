@@ -14,6 +14,7 @@ package attribution
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -69,12 +70,21 @@ const (
 	BuiltinRuleID int64 = 0
 	// ProductLabelKey / EnvLabelKeys are the user-label keys cloud0 itself
 	// suggests and the engine honours without a rule. A product label value of
-	// SharedLabelValue means "shared".
-	ProductLabelKey  = "product"
-	SharedLabelValue = "shared"
+	// any of SharedLabelValues means "shared".
+	ProductLabelKey = "product"
 	// ColumnTotal is the total column key in Breakdown.Columns.
 	ColumnTotal = "total"
 )
+
+// SharedLabelValues are the `product` label values that mean "shared cost"
+// rather than a product name. "shared" is canonical (what cloud0 itself
+// writes); "common" is accepted because many teams label shared
+// infrastructure that way.
+var SharedLabelValues = []string{"shared", "common"}
+
+// IsSharedLabelValue reports whether a (normalised) product label value means
+// "shared".
+func IsSharedLabelValue(v string) bool { return slices.Contains(SharedLabelValues, v) }
 
 // EnvLabelKeys are the built-in environment label keys, in priority order.
 var EnvLabelKeys = []string{"env", "environment"}

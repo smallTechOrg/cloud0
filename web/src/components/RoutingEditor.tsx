@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { putRouting, toApiError } from '@/lib/api';
-import { SEVERITIES, routingEqual, severityLabel, toggleName, validateRouting, verificationLabel } from '@/lib/alertsFormat';
+import { SEVERITIES, routingEqual, severityLabel, toggleName, isUnverified, validateRouting, verificationLabel } from '@/lib/alertsFormat';
 import { formatTimestamp } from '@/lib/format';
 import type { AlertSeverity, RoutingResponse } from '@/lib/types';
 import { SeverityChip } from './TemplateCard';
@@ -79,7 +79,7 @@ export default function RoutingEditor({ data, onSaved, initialError = null }: Ro
                   />
                   <span>
                     {c.display_name} <span className={styles.muted}>({c.type}, {c.project})</span>{' '}
-                    {c.type === 'email' && c.verification_status !== 'VERIFIED' ? (
+                    {isUnverified(c) ? (
                       <span className={styles.warnText} data-testid="routing-unverified">
                         {verificationLabel(c)}
                       </span>

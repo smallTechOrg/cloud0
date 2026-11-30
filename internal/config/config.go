@@ -119,11 +119,13 @@ type Config struct {
 	GitHubInstallationID int64
 	GitHubAppKeyFile     string
 
-	// JobsAudience (CLOUD0_JOBS_AUDIENCE) is the audience Google OIDC ID tokens
-	// must carry to call /api/v1/jobs/*; JobsInvokers (CLOUD0_JOBS_INVOKERS)
-	// are the service-account emails allowed to. Both empty = jobs disabled.
-	JobsAudience string
-	JobsInvokers []string
+	// JobsAudiences (CLOUD0_JOBS_AUDIENCE, comma-separated) are the audiences
+	// a Google OIDC ID token may carry to call /api/jobs/* (one per job when
+	// each Cloud Scheduler job uses its own URL as audience, or one shared
+	// value); JobsInvokers (CLOUD0_JOBS_INVOKERS) are the service-account
+	// emails allowed to. Either empty = jobs disabled.
+	JobsAudiences []string
+	JobsInvokers  []string
 
 	// Test-only knobs, read here so every variable has one home.
 	SmokeWeek isoweek.Week
@@ -252,7 +254,7 @@ func Load(getenv func(string) string) (Config, error) {
 
 	errs = append(errs, loadIaC(get, &cfg)...)
 
-	cfg.JobsAudience = get(EnvJobsAudience)
+	cfg.JobsAudiences = splitList(get(EnvJobsAudience))
 	cfg.JobsInvokers = splitList(get(EnvJobsInvokers))
 	for _, e := range cfg.JobsInvokers {
 		if !strings.Contains(e, "@") || strings.ContainsAny(e, " \t") {
@@ -309,7 +311,7 @@ func (c Config) Redacted() map[string]any {
 		"iac_automerge":         c.IaCAutomerge,
 		"iac_writes":            c.IaCConfigured(),
 		"github_app_key_file":   appKey,
-		"jobs_audience_set":     c.JobsAudience != "",
+		"jobs_audience_set":     len(c.JobsAudiences) > 0,
 		"jobs_invokers":         len(c.JobsInvokers),
 		"openrouter_api_key":    orKey,
 		"password":              password,
@@ -426,7 +428,7 @@ func (c Config) IaCProjectDir(project string) string {
 }
 
 // JobsConfigured reports whether /api/v1/jobs/* can authenticate callers.
-func (c Config) JobsConfigured() bool { return c.JobsAudience != "" && len(c.JobsInvokers) > 0 }
+func (c Config) JobsConfigured() bool { return len(c.JobsAudiences) > 0 && len(c.JobsInvokers) > 0 }
 
 // IsPostgresURL reports whether s is a Postgres connection URL (what
 // CLOUD0_DATABASE_URL holds) rather than a SQLite file path.

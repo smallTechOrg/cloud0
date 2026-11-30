@@ -129,7 +129,8 @@ describe('channels and routing', () => {
   it('labels verification and warns for unverified email', () => {
     expect(verificationLabel(ch)).toBe('unverified');
     expect(verificationLabel({ ...ch, verification_status: 'VERIFIED' })).toBe('verified');
-    expect(verificationLabel({ ...ch, verification_status: 'VERIFICATION_STATUS_UNSPECIFIED' })).toBe('unverified (status unset)');
+    expect(verificationLabel({ ...ch, verification_status: 'VERIFICATION_STATUS_UNSPECIFIED' })).toBe('n/a');
+    expect(channelWarningLines([{ ...ch, verification_status: 'VERIFICATION_STATUS_UNSPECIFIED', warnings: [] }])).toEqual([]);
     expect(channelWarningLines([ch])).toEqual(['email channel “Alert” unverified']);
     expect(channelWarningLines([{ ...ch, verification_status: 'VERIFIED', warnings: [] }])).toEqual([]);
   });

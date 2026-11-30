@@ -132,12 +132,23 @@ func TestRouterPutValidation(t *testing.T) {
 func TestRouterResolve(t *testing.T) {
 	ctx := context.Background()
 	st := newTestStore(t)
-	r := NewRouter(st, fixtureChannels(), []string{"proj-a", "proj-b"})
+	fc := fixtureChannels()
+	r := NewRouter(st, fc, []string{"proj-a", "proj-b"})
 	if err := r.Put(ctx, map[string][]string{SevCritical: {chA1, chB1}, SevError: {chA2}, SevWarning: {chA2}}); err != nil {
 		t.Fatal(err)
 	}
+	// VERIFICATION_STATUS_UNSPECIFIED (normal for email) is not "unverified"
+	_, warns, err := r.Resolve(ctx, "proj-a", SevCritical, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j := strings.Join(warns, "|"); strings.Contains(j, "unverified") || !strings.Contains(j, chB1) {
+		t.Fatalf("unspecified status warned: %v", warns)
+	}
 	// cross-project skip + unverified warning
-	chans, warns, err := r.Resolve(ctx, "proj-a", SevCritical, nil)
+	fc.byProject["proj-a"][0].VerificationStatus = VerificationUnverified
+	var chans []string
+	chans, warns, err = r.Resolve(ctx, "proj-a", SevCritical, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

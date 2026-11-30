@@ -341,14 +341,15 @@ func (c *compiledRule) match(r *Row) (ok bool, detail string) {
 
 // ---- built-in label rules ---------------------------------------------------
 
-// engBuiltinProduct reads the `product` label; shared when it equals "shared".
+// engBuiltinProduct reads the `product` label; shared when it is one of
+// SharedLabelValues ("shared", "common").
 func engBuiltinProduct(r *Row) (product string, shared bool, raw string, ok bool) {
 	v, present := engLabelValue(r.Labels, ProductLabelKey)
 	if !present {
 		return "", false, "", false
 	}
 	n := engNormName(v)
-	if n == SharedLabelValue {
+	if IsSharedLabelValue(n) {
 		return "", true, v, true
 	}
 	if !engValidName(n) {

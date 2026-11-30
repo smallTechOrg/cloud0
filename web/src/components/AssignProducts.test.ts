@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AttributionRule, ResourceGroup } from '@/lib/attributionTypes';
-import { ASSIGN_PRIORITY, applyDecision, labelItems, labelValue } from './AssignProducts';
+import { ASSIGN_PRIORITY, applyDecision, labelItems, labelValue, makeDecision } from './AssignProducts';
 
 function group(over: Partial<ResourceGroup> = {}): ResourceGroup {
   return {
@@ -67,6 +67,13 @@ describe('labelItems', () => {
     expect(items).toHaveLength(2);
     expect(items.map((i) => i.target.type).sort()).toEqual(['compute_disk', 'compute_instance']);
     expect(items[0]!.labels).toEqual({ product: 'web', env: 'prod' });
+  });
+
+  it('treats a product named like a shared label value as shared', () => {
+    expect(makeDecision('common', 'prod', false)).toEqual({ product: '', environment: 'prod', shared: true });
+    expect(makeDecision('shared', '', false)).toEqual({ product: '', environment: '', shared: true });
+    expect(makeDecision('common-api', '', false)).toEqual({ product: 'common-api', environment: '', shared: false });
+    expect(labelItems([group()], makeDecision('common', '', false))[0]!.labels).toEqual({ product: 'shared' });
   });
 
   it('labels shared as product=shared and returns nothing without a decision', () => {

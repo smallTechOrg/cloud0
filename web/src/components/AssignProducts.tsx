@@ -28,6 +28,18 @@ export interface Decision {
   shared: boolean;
 }
 
+/**
+ * `product` label values the server treats as shared cost (Go: attribution.SharedLabelValues).
+ * cloud0 itself writes the canonical `shared`.
+ */
+export const SHARED_LABEL_VALUES = ['shared', 'common'];
+
+/** Builds the decision; a product name that is a shared label value means "shared", as it does in the engine. */
+export function makeDecision(product: string, environment: string, shared: boolean): Decision {
+  const asShared = shared || SHARED_LABEL_VALUES.includes(product);
+  return { product: asShared ? '' : product, environment, shared: asShared };
+}
+
 /** Writes the decision for every group into the rule list (replacing an earlier assignment for the same match). */
 export function applyDecision(rules: AttributionRule[], groups: ResourceGroup[], d: Decision): AttributionRule[] {
   const out = rules.slice();
@@ -141,7 +153,7 @@ export default function AssignProducts({ week, scope, refreshToken, onChanged }:
 
   const unassignedCount = (data?.groups ?? []).filter((g) => g.source === 'none').length;
   const chosen = (data?.groups ?? []).filter((g) => selected.has(g.id));
-  const decision: Decision = { product: labelValue(product), environment: labelValue(environment), shared };
+  const decision = makeDecision(labelValue(product), labelValue(environment), shared);
   const decisionOk = shared || decision.product !== '' || decision.environment !== '';
   const items = labelItems(chosen, decision);
   const writer = data?.label_writer.enabled ?? false;

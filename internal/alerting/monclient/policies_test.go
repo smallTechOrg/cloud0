@@ -59,6 +59,10 @@ func TestPolicyToViewUnmanagedCPU(t *testing.T) {
 	if !strings.Contains(joined, "new VMs are not alerted") || !strings.Contains(joined, "not verified") {
 		t.Fatalf("warnings = %v", v.Warnings)
 	}
+	idx["projects/proj-a/notificationChannels/111"] = alerting.Channel{Name: "projects/proj-a/notificationChannels/111", DisplayName: "Alert", Type: "email", VerificationStatus: "VERIFICATION_STATUS_UNSPECIFIED"}
+	if w := strings.Join(policyToView(mustPB(t, cpuPolicyJSON), idx).Warnings, "|"); strings.Contains(w, "not verified") {
+		t.Fatalf("UNSPECIFIED email must not warn: %v", w)
+	}
 	var raw map[string]any
 	if err := json.Unmarshal(v.RawJSON, &raw); err != nil || raw["displayName"] != "Zero-Backend CPU Spike" {
 		t.Fatalf("raw json camelCase missing: %s (%v)", v.RawJSON, err)

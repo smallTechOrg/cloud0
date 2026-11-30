@@ -2,7 +2,7 @@
 
 ## System overview
 
-cloud0 is a single Go process that (1) serves a static, pre-built web dashboard and (2) exposes a JSON API on the same origin. On "Refresh" it runs one partition-filtered BigQuery query against the detailed billing export, stores the result as an immutable weekly snapshot in a local SQLite file, and the dashboard renders the Cost table from stored snapshots. Nothing is scheduled; nothing is computed by an LLM (`spec/agent.md`).
+cloud0 is a single Go process that (1) serves a static, pre-built web dashboard and (2) exposes a JSON API on the same origin. On "Refresh" it runs one partition-filtered BigQuery query against the detailed billing export, stores the result as an immutable weekly snapshot in a local SQLite file, and the dashboard renders the Cost table from stored snapshots. Nothing is scheduled inside the process (Cloud Scheduler may call the OIDC-protected `POST /api/jobs/refresh`, which runs the same refreshes as the buttons); nothing is computed by an LLM (`spec/agent.md`).
 
 ```
 browser ──HTTP (one origin)──► cloud0 (Go, one binary)
@@ -241,7 +241,7 @@ All variables are read by `internal/config`. `.env.example` lists exactly this t
 | `CLOUD0_IAC_BRANCH` | no | `main` | Base branch of the infra repo. |
 | `CLOUD0_IAC_DIR` | no | `gcp/{project}` | Terraform root of a project; `{project}` is replaced. |
 | `CLOUD0_IAC_AUTOMERGE` | no | `true` | cloud0 squash-merges its own safe pull requests. |
-| `CLOUD0_JOBS_AUDIENCE` / `CLOUD0_JOBS_INVOKERS` | no | unset | OIDC audience and allowed service-account emails of `/api/jobs/*` (Cloud Scheduler). |
+| `CLOUD0_JOBS_AUDIENCE` / `CLOUD0_JOBS_INVOKERS` | no | unset | OIDC audience(s) (comma-separated) and allowed service-account emails of `/api/jobs/*` (Cloud Scheduler: `spend-check`, `refresh`). |
 | `CLOUD0_SMOKE_WEEK` | no (tests only) | `2026-W42` | A known complete, non-empty week used by the smoke and e2e tests. |
 | `CLOUD0_E2E_PORT` | no (tests only) | `8097` | Port Playwright starts the binary on (so e2e never collides with a running dev server on `CLOUD0_PORT`). The Go live tests use an OS-assigned free port instead. |
 

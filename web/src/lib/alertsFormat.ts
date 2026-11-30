@@ -295,25 +295,32 @@ export function policyConsoleUrl(p: PolicyView): string {
 
 // ---- channels / routing ---------------------------------------------------------
 
+/**
+ * True only for an explicit UNVERIFIED. VERIFICATION_STATUS_UNSPECIFIED means
+ * verification does not apply to the channel (normal for email channels).
+ */
+export function isUnverified(c: Pick<AlertChannel, 'verification_status'>): boolean {
+  return c.verification_status === 'UNVERIFIED';
+}
+
 export function verificationLabel(c: Pick<AlertChannel, 'type' | 'verification_status'>): string {
-  if (c.type !== 'email') return c.verification_status === 'VERIFIED' ? 'verified' : 'n/a';
   switch (c.verification_status) {
     case 'VERIFIED':
       return 'verified';
     case 'UNVERIFIED':
       return 'unverified';
     default:
-      return 'unverified (status unset)';
+      return 'n/a';
   }
 }
 
 export function channelIsWarned(c: AlertChannel): boolean {
-  return c.warnings.length > 0 || (c.type === 'email' && c.verification_status !== 'VERIFIED');
+  return c.warnings.length > 0 || isUnverified(c);
 }
 
 /** Short warnings for the status strip, e.g. "email channel “Alert” unverified". */
 export function channelWarningLines(channels: AlertChannel[]): string[] {
-  return channels.filter(channelIsWarned).map((c) => `${c.type} channel “${c.display_name}” ${c.type === 'email' ? 'unverified' : 'needs attention'}`);
+  return channels.filter(channelIsWarned).map((c) => `${c.type} channel “${c.display_name}” ${isUnverified(c) ? 'unverified' : 'needs attention'}`);
 }
 
 export function toggleName(list: string[], name: string): string[] {

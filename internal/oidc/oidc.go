@@ -15,6 +15,7 @@ import (
 	"io"
 	"math/big"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,16 +49,17 @@ type Claims struct {
 	Expiry        time.Time
 }
 
-// Verifier checks ID tokens for one audience. Keys are cached for the
+// Verifier checks ID tokens for a set of accepted audiences (a token is
+// accepted when one of its "aud" values is one of them). Keys are cached for the
 // Cache-Control max-age of the JWKS response (1 h when absent) and
 // refetched early when a token names an unknown key id.
 type Verifier struct {
-	Audience string
-	Issuers  []string
-	JWKSURL  string
-	HTTP     *http.Client
-	Now      func() time.Time
-	Skew     time.Duration
+	Audiences []string
+	Issuers   []string
+	JWKSURL   string
+	HTTP      *http.Client
+	Now       func() time.Time
+	Skew      time.Duration
 
 	mu        sync.Mutex
 	keys      map[string]*rsa.PublicKey
@@ -65,9 +67,10 @@ type Verifier struct {
 	lastFetch time.Time
 }
 
-// NewGoogle returns a Verifier for Google ID tokens with the given audience.
-func NewGoogle(audience string) *Verifier {
-	return &Verifier{Audience: audience, Issuers: GoogleIssuers, JWKSURL: GoogleJWKSURL,
+// NewGoogle returns a Verifier for Google ID tokens accepting the given
+// audiences (empty strings are ignored).
+func NewGoogle(audiences ...string) *Verifier {
+	return &Verifier{Audiences: audiences, Issuers: GoogleIssuers, JWKSURL: GoogleJWKSURL,
 		HTTP: &http.Client{Timeout: 10 * time.Second}, Now: time.Now, Skew: defaultSkew}
 }
 
@@ -153,7 +156,7 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (Claims, error) {
 	}
 	okAud := false
 	for _, a := range auds {
-		if v.Audience != "" && a == v.Audience {
+		if a != "" && !okAud && slices.Contains(v.Audiences, a) {
 			okAud, c.Audience = true, a
 		}
 	}

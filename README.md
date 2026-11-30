@@ -1,6 +1,6 @@
 # cloud0
 
-Internal dashboard for a small GCP shop that replaces the hand-maintained "Tech Weekly Review" spreadsheet: it pulls the detailed billing export from BigQuery, stores an immutable snapshot per ISO week (Mon–Sun, UTC) and renders the weekly Cost table — net of credits — with drill-downs, provenance, anomaly flags, CSV export and notes. One Go binary serves the JSON API and the embedded Next.js UI on one origin. No AI in the product; nothing is scheduled.
+Internal dashboard for a small GCP shop that replaces the hand-maintained "Tech Weekly Review" spreadsheet: it pulls the detailed billing export from BigQuery, stores an immutable snapshot per ISO week (Mon–Sun, UTC) and renders the weekly Cost table — net of credits — with drill-downs, provenance, anomaly flags, CSV export and notes. One Go binary serves the JSON API and the embedded Next.js UI on one origin. No AI in the product. Refresh runs on demand from the dashboard, and optionally on a schedule through `POST /api/jobs/refresh` (section on scheduled jobs).
 
 Infrastructure as code: [`infra/terraform/`](infra/terraform/) (cloud0's own GCP footprint; Terraform or OpenTofu). To bring an **existing** project under Terraform, use [`tools/iac-export/`](tools/iac-export/): it maps the live project to import blocks and config that plan clean.
 
@@ -72,7 +72,7 @@ cp .env.example .env
 | `CLOUD0_IAC_BRANCH` | no | `main` | Base branch of the infra repo (its CI applies on merge to it). |
 | `CLOUD0_IAC_DIR` | no | `gcp/{project}` | Terraform root of a project inside the infra repo; `{project}` is replaced by the project id. |
 | `CLOUD0_IAC_AUTOMERGE` | no | `true` | `true`: cloud0 squash-merges its own pull requests when the checks pass and the plan is safe (section 10). `false`: a human merges them. |
-| `CLOUD0_JOBS_AUDIENCE` | no | unset | Audience the Google OIDC ID token of a scheduled job must carry (`POST /api/jobs/spend-check`). |
+| `CLOUD0_JOBS_AUDIENCE` | no | unset | Audience(s), comma-separated, the Google OIDC ID token of a scheduled job must carry (`POST /api/jobs/spend-check`, `POST /api/jobs/refresh`). |
 | `CLOUD0_JOBS_INVOKERS` | no | unset | Comma-separated service-account emails allowed to call `/api/jobs/*`. Either unset = jobs answer `503 jobs_not_configured`. |
 | `CLOUD0_LABELS_CREDENTIALS` | no | unset | Absolute path to the **labels-writer** service-account key (a third, separate account; see "Assign products and labels"). Unset = the Attribution tab still assigns products with cloud0 rules and shows `gcloud` / Terraform for labels, but cannot write them. Secret: keep the key outside the repo. |
 | `CLOUD0_PASSWORD` | no (yes on Cloud Run) | unset | Puts every page and API call behind this password: browsers sign in once on `/login` (one password field, no username; a 30-day session cookie), scripts send it with HTTP Basic auth and an empty username (`curl -u :PASSWORD`). Unset = no login (local use). Changing it signs everyone out. Leave it out of `.env`, or the e2e suite is locked out too. Secret. |
@@ -187,7 +187,7 @@ Server log lines to expect in the terminal: `request` (one per HTTP request), an
 
 - Only the **Vendors** tab is still a stub ("Coming in Phase 4"). Every other tab is real: Metrics, Errors, Month and Limits (section 8); Attribution, Targets, Rightsizing and the By product / By environment Cost views (section 9); Alerts, Incidents and Budgets (section 10).
 - The Cost table columns **AI Cost (Groq) (stub)** and **claude (usage) (stub)** show "—" in every cell (Phase 4).
-- The Groq limits in the Limits tab are labelled stubs (Phase 4). There is no login (except the optional `CLOUD0_PASSWORD`, used on Cloud Run), no scheduler and no AI in the product.
+- The Groq limits in the Limits tab are labelled stubs (Phase 4). There is no login (except the optional `CLOUD0_PASSWORD`, used on Cloud Run), no built-in scheduler (Cloud Scheduler can call `POST /api/jobs/refresh` and `/api/jobs/spend-check`) and no AI in the product.
 
 ## 7. Phase 1 gate
 
@@ -200,7 +200,7 @@ Runs, in order: `make build` → `./bin/cloud0 migrate up && ./bin/cloud0 migrat
 
 ## 8. Phase 2: Metrics, Errors, Month, Limits
 
-Four more tabs, all read-only views over data the **Refresh** buttons store (nothing is scheduled):
+Four more tabs, all read-only views over data the **Refresh** buttons (or the scheduled refresh job) store:
 
 | Tab | Shows |
 |---|---|
@@ -224,7 +224,7 @@ Four more tabs, all read-only views over data the **Refresh** buttons store (not
 
 ## 9. Phase 3: Attribution, Targets, Rightsizing, By product / By environment
 
-All computed at read time from the latest snapshot of the selected week; nothing is scheduled.
+All computed at read time from the latest snapshot of the selected week.
 
 | Tab / view | Shows |
 |---|---|
@@ -281,7 +281,7 @@ gcloud services enable billingbudgets.googleapis.com --project=<QUOTA_PROJECT>  
 
 ### Spend increase alerts (scheduled job)
 
-`POST /api/jobs/spend-check` compares settled spend with the previous period (day-on-day, week-on-week, month-to-date vs the same days of last month), per project and per service. For every increase above `threshold_pct` (default 20 %) and at least `min_amount`, it writes one WARNING log line with `jsonPayload.cloud0_event="spend_increase"`. Put a log-based alert on that to get notified. It honours `CLOUD0_SETTLE_HOURS`, so only settled data is compared. The endpoint is not behind `CLOUD0_PASSWORD`: it accepts only a Google OIDC token whose audience is `CLOUD0_JOBS_AUDIENCE` and whose email is listed in `CLOUD0_JOBS_INVOKERS`. Run it daily with Cloud Scheduler:
+`POST /api/jobs/spend-check` compares settled spend with the previous period (day-on-day, week-on-week, month-to-date vs the same days of last month), per project and per service. For every increase above `threshold_pct` (default 20 %) and at least `min_amount`, it writes one WARNING log line with `jsonPayload.cloud0_event="spend_increase"`. Put a log-based alert on that to get notified. It honours `CLOUD0_SETTLE_HOURS`, so only settled data is compared. The endpoint is not behind `CLOUD0_PASSWORD`: it accepts only a Google OIDC token whose audience is one of `CLOUD0_JOBS_AUDIENCE` (comma-separated) and whose email is listed in `CLOUD0_JOBS_INVOKERS`. Run it daily with Cloud Scheduler:
 
 ```sh
 gcloud scheduler jobs create http cloud0-spend-check \
@@ -294,6 +294,20 @@ gcloud scheduler jobs create http cloud0-spend-check \
 ```
 
 Set `CLOUD0_JOBS_AUDIENCE` to the same value as `--oidc-token-audience`, and `CLOUD0_JOBS_INVOKERS` to that service account's email.
+
+### Scheduled refresh
+
+`POST /api/jobs/refresh` does what the dashboard's **Refresh** buttons do, on a schedule: it refreshes the current week, the previous week (still settling), the current month and, during the first `CLOUD0_SETTLE_HOURS` of a month, the previous month. Steps run one after another through the same runner as the buttons, so they never overlap a manual refresh; a step that finds one running is skipped (and the job answers `409` if every step was, so Scheduler retries). It returns a JSON summary of each run. Same auth as spend-check. Run it a few times a day:
+
+```sh
+gcloud scheduler jobs create http cloud0-refresh \
+  --project=<PROJECT_ID> --location=<REGION> --schedule="0 */6 * * *" --time-zone=Etc/UTC \
+  --http-method=POST --uri="https://<CLOUD0_HOST>/api/jobs/refresh" --attempt-deadline=900s \
+  --oidc-service-account-email=<SCHEDULER_SA>@<PROJECT_ID>.iam.gserviceaccount.com \
+  --oidc-token-audience="https://<CLOUD0_HOST>/api/jobs/refresh"
+```
+
+`CLOUD0_JOBS_AUDIENCE` takes a comma-separated list, so one deployment serves both jobs: `CLOUD0_JOBS_AUDIENCE=https://<CLOUD0_HOST>/api/jobs/spend-check,https://<CLOUD0_HOST>/api/jobs/refresh` (or give both Scheduler jobs the same audience). Any listed audience opens every job; the invoker list is what restricts callers.
 
 ### Assign products and labels (Attribution tab)
 

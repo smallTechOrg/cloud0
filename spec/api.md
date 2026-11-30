@@ -431,7 +431,7 @@ The existing `400 invalid_request` (malformed JSON/missing field) and `405` stil
                  {"type": "webhook_tokenauth", "display_name": "Webhook (basic auth/token)", "creatable": true, "hint": "", "labels": [{"key": "url", "description": "Webhook URL", "required": true, "sensitive": true}]}],
  "generated_at": "2026-10-27T09:00:00Z"}
 ```
-Channels of every configured project, ordered project, display_name. `verification_status` ∈ `VERIFIED|UNVERIFIED|VERIFICATION_STATUS_UNSPECIFIED`; any email channel whose status is not `VERIFIED` carries the warning above. `address` is masked (email) or `""`. Sensitive label values are never returned. `descriptors` is the union over projects (`creatable:false` for types needing console OAuth, Slack included). Creating a channel is `kind: "channel"` via preview/apply (params = `ChannelDraft`; sensitive labels go in `sensitive_labels`, are kept only in server memory until apply, are shown as `"[redacted]"` in `desired`, and appear nowhere in the DB, logs or change history).
+Channels of every configured project, ordered project, display_name. `verification_status` ∈ `VERIFIED|UNVERIFIED|VERIFICATION_STATUS_UNSPECIFIED`; an email channel whose status is `UNVERIFIED` carries the warning above (`VERIFICATION_STATUS_UNSPECIFIED` means verification does not apply — normal for email — and is not warned). `address` is masked (email) or `""`. Sensitive label values are never returned. `descriptors` is the union over projects (`creatable:false` for types needing console OAuth, Slack included). Creating a channel is `kind: "channel"` via preview/apply (params = `ChannelDraft`; sensitive labels go in `sensitive_labels`, are kept only in server memory until apply, are shown as `"[redacted]"` in `desired`, and appear nowhere in the DB, logs or change history).
 
 ### `GET /api/v1/alerts/policies`
 Query: `project` (optional filter), `managed` (`true|false`, optional). 200:
@@ -571,10 +571,10 @@ Alerts whose `opened_at` is in the ISO week (Mon 00:00Z..next Mon), grouped by p
            "hint": "VM vm-a has CPU alert but no memory/disk alert coverage: install the Ops Agent."}],
  "generated_at": "…"}
 ```
-`resource_type` ∈ `vm|cloudsql|cloud_run|lb|uptime_check`; signals per type: vm `cpu|memory|disk`, cloudsql `down|cpu|memory|disk`, cloud_run `errors`, lb `errors`, uptime_check `down`. `covered` requires an ENABLED policy (managed or not) whose condition metric/filter matches the resource; `reason` is `""` when covered. `hint` `""` when nothing to say.
+`resource_type` ∈ `vm|cloudsql|cloud_run|lb|uptime_check`; signals per type: vm `cpu|memory|disk`, cloudsql `down|cpu|memory|disk`, cloud_run `errors`, lb `errors`, uptime_check `down`. `covered` requires an ENABLED policy (managed or not) whose condition metric/filter matches the resource. Filter conditions (threshold/absent/log-match) match on metric type and resource-name fragments; **PromQL** conditions are parsed: the metric in PromQL form (`run_googleapis_com:request_count` = `run.googleapis.com/request_count`; the UTF-8 form `{"run.googleapis.com/request_count", …}` too), a `monitored_resource="…"` matcher (must be the resource's type when present) and resource-name matchers `service_name|instance_id|instance_name|database_id` (`=`, `!=`, `=~`, `!~`; none = every resource of the type). Every selector of the metric in the query must admit the resource, and for Cloud Run `errors` some selector must restrict to `response_code_class="5xx"` (or `response_code=~"5.."`). `reason` is `""` when covered. `hint` `""` when nothing to say.
 
 ### `GET /api/v1/alerts/routing` · `PUT /api/v1/alerts/routing`
-200 (both): `{"routing": {"CRITICAL": ["projects/proj-a/notificationChannels/111"], "ERROR": ["…"], "WARNING": ["…"]}, "defaulted": false, "updated_at": "…"|null, "warnings": ["…UNVERIFIED…"], "channels": [Channel…]}`. Stored in settings `alerts.routing.critical|error|warning` (comma list of channel resource names); when unset the server resolves every severity to the channel(s) whose `display_name == "Alert"` (`defaulted: true`, `updated_at: null`). PUT body `{"routing": {"CRITICAL": […], "ERROR": […], "WARNING": […]}}` — all three keys required, each a list of existing channel names (non-empty; unknown name, unknown severity key or duplicates → `400 invalid_params` naming it; nothing saved). Unverified email channels are allowed but returned in `warnings`. A successful PUT writes a `change_history` row (`kind: "routing"`, `target: "alerts.routing"`). PUT needs no GCP write credentials (local setting) but reads channels with reader credentials.
+200 (both): `{"routing": {"CRITICAL": ["projects/proj-a/notificationChannels/111"], "ERROR": ["…"], "WARNING": ["…"]}, "defaulted": false, "updated_at": "…"|null, "warnings": ["…UNVERIFIED…"], "channels": [Channel…]}`. Stored in settings `alerts.routing.critical|error|warning` (comma list of channel resource names); when unset the server resolves every severity to the channel(s) whose `display_name == "Alert"` (`defaulted: true`, `updated_at: null`). PUT body `{"routing": {"CRITICAL": […], "ERROR": […], "WARNING": […]}}` — all three keys required, each a list of existing channel names (non-empty; unknown name, unknown severity key or duplicates → `400 invalid_params` naming it; nothing saved). Unverified (`UNVERIFIED`, not `VERIFICATION_STATUS_UNSPECIFIED`) email channels are allowed but returned in `warnings`. A successful PUT writes a `change_history` row (`kind: "routing"`, `target: "alerts.routing"`). PUT needs no GCP write credentials (local setting) but reads channels with reader credentials.
 
 ### Budgets
 `GET /api/v1/budgets` (reader credentials, `roles/billing.viewer`) → 
@@ -619,7 +619,7 @@ New error codes:
   - `match.op`: `equals`, `contains`, `prefix`, `regex`. All comparisons are **case-insensitive** (`regex` is compiled with `(?i)`, Go RE2 syntax, unanchored). `value` is non-empty.
   - `action`: at least one of `product` (name), `environment` (name) or `shared: true`. `shared` and `product` are mutually exclusive. Names match `^[a-z0-9][a-z0-9_-]{0,39}$` after lower-casing/trimming.
   - `source`: `seed` (created by the seeder), `user` (hand-written), `proposed` (accepted LLM proposal). `priority`: integer ≥ 0; lower runs first; ties broken by `id`.
-- **Evaluation.** Built-in label rules run first (rule id `0`, shown as `builtin`): user label `product` (value `shared` → shared; else the product), and `env` or `environment` (the environment). Then enabled rules in `(priority, id)` order. **Product and environment resolve independently:** the first matching rule that carries a `product` (or `shared`) decides the product/shared bucket; the first matching rule that carries an `environment` decides the environment; evaluation stops once both are decided. No decision → product `(unattributed)`, environment `(no environment)`. Result: `{product, environment, shared, rule_id, environment_rule_id, evidence[]}`; `product` is `""` when shared or unattributed; `rule_id` is the deciding product/shared rule (`0` builtin, `null` none). `evidence` is human strings such as `label env=prod`, `resource_name contains "example-web"`.
+- **Evaluation.** Built-in label rules run first (rule id `0`, shown as `builtin`): user label `product` (value `shared` or `common` → shared — `attribution.SharedLabelValues`; else the product; cloud0 itself writes `shared`), and `env` or `environment` (the environment). Then enabled rules in `(priority, id)` order. **Product and environment resolve independently:** the first matching rule that carries a `product` (or `shared`) decides the product/shared bucket; the first matching rule that carries an `environment` decides the environment; evaluation stops once both are decided. No decision → product `(unattributed)`, environment `(no environment)`. Result: `{product, environment, shared, rule_id, environment_rule_id, evidence[]}`; `product` is `""` when shared or unattributed; `rule_id` is the deciding product/shared rule (`0` builtin, `null` none). `evidence` is human strings such as `label env=prod`, `resource_name contains "example-web"`.
 - **Seeder tiers** (priority ranges, so the precedence "labels > project > name tokens > service/SKU fallbacks" is data, not code): `100–199` label value→product/env maps (incl. aliases), `200–299` project defaults, `300–599` resource-name tokens (product and environment tokens `prod|production|staging|stage|dev|beta|test`), `600–899` SKU/service rules for resource-less shared costs, `900–999` shared fallbacks (e.g. `service equals "VM Manager"`, forwarding-rule SKUs, Networking minimum charges, Artifact Registry storage).
 - **Buckets.** Group kinds: `product`, `environment`, `shared` (label `(shared)`), `unattributed` (label `(unattributed)` for products, `(no environment)` for environments). Shared and unattributed are never merged.
 - **Coverage.** `attributed_pct` = 100 × net of rows with a product ÷ total net (shared excluded from the numerator); `shared_pct`; `unattributed_pct`; the three sum to 100 (± 0.01); all `0` when total net is 0.
@@ -868,7 +868,7 @@ Query: `week`, `scope`, `format=csv|json` (default json). One row per group with
 ## Scheduled jobs (2026-12-01)
 
 ### `POST /api/jobs/spend-check`
-Scheduled job (Cloud Scheduler). **Not** under `/api/v1` and **not** behind `CLOUD0_PASSWORD`: the caller sends a Google-signed OIDC ID token, `Authorization: Bearer <token>`. The server verifies the RS256 signature against Google's JWKS (`https://www.googleapis.com/oauth2/v3/certs`, cached per `Cache-Control: max-age`), `iss` ∈ `https://accounts.google.com|accounts.google.com`, `aud` == `CLOUD0_JOBS_AUDIENCE`, `exp`/`iat` (60 s skew), `email_verified: true` and `email` ∈ `CLOUD0_JOBS_INVOKERS` (case-insensitive). The cloud0 password (cookie or Basic auth) never opens this endpoint.
+Scheduled job (Cloud Scheduler). **Not** under `/api/v1` and **not** behind `CLOUD0_PASSWORD`: the caller sends a Google-signed OIDC ID token, `Authorization: Bearer <token>`. The server verifies the RS256 signature against Google's JWKS (`https://www.googleapis.com/oauth2/v3/certs`, cached per `Cache-Control: max-age`), `iss` ∈ `https://accounts.google.com|accounts.google.com`, `aud` ∈ `CLOUD0_JOBS_AUDIENCE` (a comma-separated list; one value is the old single-audience form — any listed audience opens every job, so one deployment can serve several Scheduler jobs that each use their own URL as audience), `exp`/`iat` (60 s skew), `email_verified: true` and `email` ∈ `CLOUD0_JOBS_INVOKERS` (case-insensitive). The cloud0 password (cookie or Basic auth) never opens this endpoint.
 
 Body (every field optional, ≤ 64 KiB, unknown keys rejected; empty body = defaults):
 ```json
@@ -903,3 +903,31 @@ Net cost (cost + credits) from `CLOUD0_BILLING_EXPORT_TABLE`, bucketed by `usage
 | 503 | `jobs_not_configured` | `CLOUD0_JOBS_AUDIENCE` or `CLOUD0_JOBS_INVOKERS` unset |
 | 503 | `bigquery_unavailable` | the BigQuery client failed at startup |
 | 503 | `jobs_auth_unavailable` | Google's signing keys could not be fetched |
+
+### `POST /api/jobs/refresh`
+Scheduled form of the dashboard's **Refresh** buttons. Same auth as `spend-check` (OIDC token, `aud` ∈ `CLOUD0_JOBS_AUDIENCE`, `email` ∈ `CLOUD0_JOBS_INVOKERS`; the password never opens it). Body: none or `{}` (unknown keys → `400 invalid_request`).
+
+Runs, one after another through the same refresh runner as `POST /api/v1/refresh` (same sources, same `runs`/`run_sources` rows, same one-refresh-at-a-time lock):
+1. `{"mode": "week", "week": <current week>}`;
+2. `{"mode": "week", "week": <previous week>}` (it is still settling; omitted when the current week is `CLOUD0_FIRST_WEEK`);
+3. `{"mode": "month", "month": <current month>}`;
+4. `{"mode": "month", "month": <previous month>}` only while `now` < start of the current month + `CLOUD0_SETTLE_HOURS`.
+
+A step that finds another refresh running is **skipped** (not waited on). A source failure is recorded on its run (status `failed`/`partial`) exactly as for `POST /api/v1/refresh` and the job still answers 200. Synchronous: allow several minutes (`--attempt-deadline`).
+
+200:
+```json
+{"started_at": "2026-12-01T05:00:00Z", "finished_at": "2026-12-01T05:01:10Z",
+ "refreshed": [{"mode": "week", "period": "2026-W49", "status": "ok", "run_id": 41, "error": null, "snapshots": 1, "metric_snapshots": 1, "month_snapshots": 0, "duration_ms": 21000},
+               {"mode": "week", "period": "2026-W48", "status": "partial", "run_id": 42, "error": null, "snapshots": 1, "metric_snapshots": 1, "month_snapshots": 0, "duration_ms": 25000},
+               {"mode": "month", "period": "2026-12", "status": "ok", "run_id": 43, "error": null, "snapshots": 0, "metric_snapshots": 0, "month_snapshots": 1, "duration_ms": 9000},
+               {"mode": "month", "period": "2026-11", "status": "skipped", "run_id": null, "error": "Another refresh was running; this step was skipped.", "snapshots": 0, "metric_snapshots": 0, "month_snapshots": 0, "duration_ms": null}]}
+```
+`status` = the run's status (`ok|partial|failed`), `skipped` (lock held), or `failed` with `run_id: null` when the request itself was rejected (e.g. week out of range; `error` says why).
+
+| HTTP | `code` | When |
+|---|---|---|
+| 400 | `invalid_request` | body is not empty / `{}` |
+| 401 | `unauthorized` | as for spend-check |
+| 409 | `refresh_in_progress` | every step was skipped because another refresh was running (Cloud Scheduler retries) |
+| 503 | `jobs_not_configured` / `jobs_auth_unavailable` | as for spend-check |

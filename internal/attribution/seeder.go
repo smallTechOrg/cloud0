@@ -181,7 +181,7 @@ func (e *seedEvaluator) eval(p *seedPrepRow) seedVerdict {
 	prodDone, envDone := false, false
 	if pl := p.labels[ProductLabelKey]; pl != "" {
 		prodDone, v.prodRule = true, -2
-		if pl == SharedLabelValue {
+		if IsSharedLabelValue(pl) {
 			v.shared = true
 		} else {
 			v.product = pl
@@ -512,7 +512,7 @@ func AnalyzeSeed(rows []CostRow, opts SeedOptions) (SeedAnalysis, error) {
 		switch {
 		case aliased:
 			act.Product = aliases[x.value]
-		case x.value == SharedLabelValue:
+		case IsSharedLabelValue(x.value):
 			if x.key == "product" {
 				continue // built-in
 			}
