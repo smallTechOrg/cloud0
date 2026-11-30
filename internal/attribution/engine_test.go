@@ -65,9 +65,15 @@ func TestBuiltinLabelPrecedence(t *testing.T) {
 
 func TestBuiltinSharedLabel(t *testing.T) {
 	e := engTMust(t, nil)
-	ev := e.Evaluate(Row{Labels: map[string]string{"product": "Shared"}})
-	if !ev.Shared || ev.Product != "" || engTRuleID(ev.RuleID) != "0" {
-		t.Fatalf("%+v", ev)
+	for _, v := range []string{"Shared", "shared", "common", " Common "} {
+		ev := e.Evaluate(Row{Labels: map[string]string{"product": v}})
+		if !ev.Shared || ev.Product != "" || engTRuleID(ev.RuleID) != "0" {
+			t.Fatalf("product=%q: %+v", v, ev)
+		}
+	}
+	// a product merely containing a shared word is still a product
+	if ev := e.Evaluate(Row{Labels: map[string]string{"product": "common-api"}}); ev.Shared || ev.Product != "common-api" {
+		t.Fatalf("common-api: %+v", ev)
 	}
 }
 

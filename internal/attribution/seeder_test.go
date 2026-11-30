@@ -153,7 +153,8 @@ func TestSeedAliasesAndLabels(t *testing.T) {
 		crow("proj-1", "Compute Engine", "core", "vm-two", 10, map[string]string{"app": "0"}),
 		crow("proj-1", "Compute Engine", "core", "vm-three", 20, map[string]string{"app": "Product-B"}),
 		crow("proj-1", "Compute Engine", "core", "vm-four", 5, map[string]string{"product": "Product-C"}),
-		crow("proj-1", "Compute Engine", "core", "vm-five", 5, map[string]string{"product": "shared"}),
+		crow("proj-1", "Compute Engine", "core", "vm-five", 3, map[string]string{"product": "shared"}),
+		crow("proj-1", "Compute Engine", "core", "vm-five-b", 2, map[string]string{"product": "common"}),
 		crow("proj-1", "Compute Engine", "core", "vm-six", 2, nil),
 	}
 	a := seedOf(t, rows, SeedOptions{Aliases: map[string]string{"0": "zero"}})
@@ -161,13 +162,16 @@ func TestSeedAliasesAndLabels(t *testing.T) {
 	if !ok || r.Action.Product != "zero" || r.Match.Key != "app" || r.Priority < TierLabelMin || r.Priority > TierLabelMax {
 		t.Fatalf("alias label rule = %+v ok=%v", r, ok)
 	}
+	if _, ok := findRule(a, FieldLabel, "common"); ok {
+		t.Fatal("product=common is the built-in shared label, not a product rule")
+	}
 	if _, ok := findRule(a, FieldLabel, "product-b"); !ok {
 		t.Fatal("app label rule product-b missing (values are lower-cased)")
 	}
 	if a.Result.Counts.Label != 2 { // product=Product-C equals the built-in label rule and is skipped
 		t.Fatalf("label count = %d", a.Result.Counts.Label)
 	}
-	// vm-one,vm-two->zero(50) vm-three->product-b(20) vm-four->product-c(5) builtin; vm-five shared(5);
+	// vm-one,vm-two->zero(50) vm-three->product-b(20) vm-four->product-c(5) builtin; vm-five shared(3) + vm-five-b product=common shared(2);
 	// vm-six (2 of 82 net) is below the single-resource share threshold -> unattributed
 	c := a.CoverageAfter
 	if c.TotalNet != 82 || c.AttributedNet != 75 || c.SharedNet != 5 || c.UnattributedNet != 2 {

@@ -288,7 +288,7 @@ func policyWarnings(v alerting.PolicyView) []string {
 		w = append(w, "No notification channels: this policy notifies nobody.")
 	}
 	for _, c := range v.Channels {
-		if c.Type == "email" && c.VerificationStatus != "" && c.VerificationStatus != "VERIFIED" {
+		if c.Type == "email" && alerting.IsUnverified(c.VerificationStatus) {
 			w = append(w, fmt.Sprintf("Email channel %q is not verified: notifications may not be delivered.", c.DisplayName))
 		}
 	}

@@ -9,7 +9,7 @@ import {
   getTemplates,
   toApiError,
 } from '@/lib/api';
-import { CHANNELS_READ_ONLY_TEXT, channelWarningLines, groupTemplates, installedPolicies, verificationLabel, writesText } from '@/lib/alertsFormat';
+import { CHANNELS_READ_ONLY_TEXT, channelWarningLines, groupTemplates, installedPolicies, isUnverified, verificationLabel, writesText } from '@/lib/alertsFormat';
 import type {
   AlertChannel,
   AlertPreview,
@@ -141,7 +141,7 @@ export function ChannelsSection({ data }: { data: ChannelsResponse }) {
             <li key={c.name} data-testid={`channel-${c.display_name}`}>
               <strong>{c.display_name}</strong> <span className={styles.muted}>{c.type} · {c.project}</span>
               {c.address ? <code className={styles.addr}>{c.address}</code> : null}
-              <span className={c.type === 'email' && c.verification_status !== 'VERIFIED' ? styles.warnText : styles.muted}>{verificationLabel(c)}</span>
+              <span className={isUnverified(c) ? styles.warnText : styles.muted}>{verificationLabel(c)}</span>
               {!c.enabled ? <span className={styles.muted}>disabled</span> : null}
               {c.warnings.map((w) => (
                 <div key={w} className={styles.warnText}>

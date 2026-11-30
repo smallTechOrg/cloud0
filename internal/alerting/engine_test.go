@@ -739,6 +739,11 @@ func TestChannelWarnings(t *testing.T) {
 	ctx := context.Background()
 	h.ch.list[0].VerificationStatus = "VERIFICATION_STATUS_UNSPECIFIED"
 	pv, _ := h.e.Preview(ctx, engPolicyCreateReq(`{}`))
+	if engHasWarn(pv, "not verified") {
+		t.Errorf("UNSPECIFIED (normal for email) must not warn: %v", pv.Warnings)
+	}
+	h.ch.list[0].VerificationStatus = VerificationUnverified
+	pv, _ = h.e.Preview(ctx, engPolicyCreateReq(`{}`))
 	if !engHasWarn(pv, "not verified") {
 		t.Errorf("want unverified warning: %v", pv.Warnings)
 	}

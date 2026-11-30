@@ -1001,3 +1001,27 @@ func TestAlertsReadMethodNotAllowed(t *testing.T) {
 	st, m := rdDo(t, e.srv.URL, "DELETE", "/api/v1/alerts/policies", "")
 	wantErr(t, st, m, 405, "method_not_allowed")
 }
+
+// VERIFICATION_STATUS_UNSPECIFIED is normal for email channels: no
+// "not verified" warning on the channel nor in routing.
+func TestAlertsReadUnspecifiedVerificationNoWarning(t *testing.T) {
+	e := newRDEnv(t, false)
+	e.channels.byProject["proj-a"] = []alerting.Channel{{Name: chA, Project: "proj-a", Type: "email", DisplayName: "Alert", Enabled: true,
+		VerificationStatus: "VERIFICATION_STATUS_UNSPECIFIED", Address: "a***@example.com"}}
+	st, m := e.get("/api/v1/alerts/channels")
+	if st != 200 {
+		t.Fatal(st, m)
+	}
+	c0 := list(t, m, "channels")[0].(map[string]any)
+	if w := list(t, c0, "warnings"); len(w) != 0 {
+		t.Fatalf("warnings = %v", w)
+	}
+	e.router.routing = map[string][]string{"CRITICAL": {chA}, "ERROR": {chA}, "WARNING": {chA}}
+	st, m = e.get("/api/v1/alerts/routing")
+	if st != 200 {
+		t.Fatal(st, m)
+	}
+	if w := list(t, m, "warnings"); len(w) != 0 {
+		t.Fatalf("routing warnings = %v", w)
+	}
+}

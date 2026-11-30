@@ -16,7 +16,7 @@ import (
 // nil BigQuery client leaves spend-check answering 503 bigquery_unavailable;
 // unset CLOUD0_JOBS_* leaves every job answering 503 jobs_not_configured.
 func buildJobs(cfg config.Config, bq *bigquery.Client, logger *slog.Logger) *httpapi.JobsDeps {
-	deps := &httpapi.JobsDeps{Verifier: oidc.NewGoogle(cfg.JobsAudience), Stdout: os.Stdout}
+	deps := &httpapi.JobsDeps{Verifier: oidc.NewGoogle(cfg.JobsAudiences...), Stdout: os.Stdout}
 	if bq != nil {
 		deps.Fetcher = spendcheck.BQFetcher{Client: bq, Table: cfg.BillingExportTable, MarginDays: cfg.PartitionMarginDays}
 	}

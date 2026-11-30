@@ -174,7 +174,7 @@ func channelToView(ch *monitoringpb.NotificationChannel) alerting.Channel {
 	}
 	if ch.GetType() == "email" {
 		v.Address = MaskEmail(ch.GetLabels()["email_address"])
-		if v.VerificationStatus != "VERIFIED" {
+		if alerting.IsUnverified(v.VerificationStatus) {
 			v.Warnings = append(v.Warnings, unverifiedEmailWarning)
 		}
 	}

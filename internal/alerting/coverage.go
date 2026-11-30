@@ -56,7 +56,15 @@ const (
 type condText struct {
 	filter string // lower-cased filter (+ raw JSON, which carries denominatorFilter)
 	log    bool
+	prom   *promCond // set for a PromQL condition (see coverage_promql.go)
 }
+
+// Monitored-resource types of the covered resources (PromQL monitored_resource).
+const (
+	resVM  = "gce_instance"
+	resSQL = "cloudsql_database"
+	resRun = "cloud_run_revision"
+)
 
 type policyIndex struct {
 	p     PolicyView
@@ -71,7 +79,11 @@ func indexPolicies(ps []PolicyView) []policyIndex {
 		}
 		pi := policyIndex{p: p}
 		for _, c := range p.Conditions {
-			pi.conds = append(pi.conds, condText{filter: strings.ToLower(c.Filter), log: c.Type == "log_match"})
+			ct := condText{filter: strings.ToLower(c.Filter), log: c.Type == "log_match"}
+			if !ct.log && !strings.Contains(ct.filter, "metric.type") {
+				ct.prom = parsePromQL(ct.filter)
+			}
+			pi.conds = append(pi.conds, ct)
 		}
 		if len(p.RawJSON) > 0 {
 			pi.conds = append(pi.conds, condText{filter: strings.ToLower(string(p.RawJSON))})
@@ -126,9 +138,15 @@ func mentionsAny(filter string, names []string) bool {
 }
 
 // covers: some condition mentions metric and, when it is narrowed to named
-// resources, names one of them.
-func (pi policyIndex) covers(metric string, names ...string) bool {
+// resources, names one of them. PromQL conditions are matched structurally.
+func (pi policyIndex) covers(metric, resType string, names ...string) bool {
 	for _, c := range pi.conds {
+		if c.prom != nil {
+			if c.prom.covers(metric, resType, names, nil) {
+				return true
+			}
+			continue
+		}
 		if !strings.Contains(c.filter, metric) {
 			continue
 		}
@@ -142,6 +160,12 @@ func (pi policyIndex) covers(metric string, names ...string) bool {
 // coversRunErrors: a 5xx request_count condition or an error log-match on Cloud Run.
 func (pi policyIndex) coversRunErrors(service string) bool {
 	for _, c := range pi.conds {
+		if c.prom != nil {
+			if c.prom.covers(metricRunRequests, resRun, []string{service}, promIs5xx) {
+				return true
+			}
+			continue
+		}
 		isMetric := strings.Contains(c.filter, metricRunRequests) && strings.Contains(c.filter, "5xx")
 		isLog := c.log && strings.Contains(c.filter, "cloud_run_revision") && strings.Contains(c.filter, "severity")
 		if !isMetric && !isLog {
@@ -226,11 +250,11 @@ func (c *coverageProvider) vmRow(ctx context.Context, idx []policyIndex, vm VMIn
 		agent = false
 		agentReason = "Ops Agent presence could not be checked"
 	}
-	cpu := signal("cpu", policiesFor(idx, vm.Project, func(p policyIndex) bool { return p.covers(metricVMCPU, names...) }), reasonNoPolicy)
+	cpu := signal("cpu", policiesFor(idx, vm.Project, func(p policyIndex) bool { return p.covers(metricVMCPU, resVM, names...) }), reasonNoPolicy)
 	mem, disk := CoverageSignal{Signal: "memory", Policies: []string{}, Reason: agentReason}, CoverageSignal{Signal: "disk", Policies: []string{}, Reason: agentReason}
 	if agent {
-		mem = signal("memory", policiesFor(idx, vm.Project, func(p policyIndex) bool { return p.covers(metricVMMemory, names...) }), reasonNoPolicy)
-		disk = signal("disk", policiesFor(idx, vm.Project, func(p policyIndex) bool { return p.covers(metricVMDisk, names...) }), reasonNoPolicy)
+		mem = signal("memory", policiesFor(idx, vm.Project, func(p policyIndex) bool { return p.covers(metricVMMemory, resVM, names...) }), reasonNoPolicy)
+		disk = signal("disk", policiesFor(idx, vm.Project, func(p policyIndex) bool { return p.covers(metricVMDisk, resVM, names...) }), reasonNoPolicy)
 	}
 	row := CoverageRow{Project: vm.Project, ResourceType: "vm", Resource: vm.Name, Signals: []CoverageSignal{cpu, mem, disk}}
 	var parts []string
@@ -264,7 +288,7 @@ func sharedCore(tier string) bool {
 func sqlRow(idx []policyIndex, db DBInfo) CoverageRow {
 	names := []string{db.Name, db.Project + ":" + db.Name}
 	mk := func(sig, metric, reason string) CoverageSignal {
-		return signal(sig, policiesFor(idx, db.Project, func(p policyIndex) bool { return p.covers(metric, names...) }), reason)
+		return signal(sig, policiesFor(idx, db.Project, func(p policyIndex) bool { return p.covers(metric, resSQL, names...) }), reason)
 	}
 	memReason := reasonNoPolicy
 	if sharedCore(db.Tier) {

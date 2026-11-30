@@ -212,7 +212,7 @@ func (r *router) Resolve(ctx context.Context, project, severity string, override
 		c, ok := inProject[n]
 		if !ok {
 			warns = append(warns, fmt.Sprintf("channel %s was not found in %s", n, project))
-		} else if c.Type == "email" && c.VerificationStatus != "VERIFIED" {
+		} else if IsUnverified(c.VerificationStatus) {
 			warns = append(warns, fmt.Sprintf("channel %s is unverified — Google sends a verification email", n))
 		}
 		out = append(out, n)

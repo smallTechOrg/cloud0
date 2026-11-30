@@ -225,6 +225,16 @@ type Channel struct {
 	Warnings           []string `json:"warnings"`
 }
 
+// VerificationUnverified is the Monitoring verificationStatus of a channel
+// that needs verification and has not been verified.
+const VerificationUnverified = "UNVERIFIED"
+
+// IsUnverified reports whether a channel verificationStatus warrants an
+// "unverified" warning. Only an explicit UNVERIFIED does:
+// VERIFICATION_STATUS_UNSPECIFIED (or "") means verification does not apply
+// to the channel, which is normal for email channels.
+func IsUnverified(status string) bool { return status == VerificationUnverified }
+
 // LabelSpec is one required label of a channel type.
 type LabelSpec struct {
 	Key         string `json:"key"`

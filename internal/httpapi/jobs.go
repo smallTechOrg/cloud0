@@ -24,8 +24,8 @@ const jobsPrefix = "/api/jobs"
 
 const (
 	maxJobsBodyBytes   = 64 << 10
-	jobsNotConfigHint  = "Set CLOUD0_JOBS_AUDIENCE (the audience Cloud Scheduler puts in its OIDC token, e.g. this endpoint's URL) and CLOUD0_JOBS_INVOKERS (comma-separated service-account emails allowed to call it), then restart."
-	jobsAuthHint       = "Call it from Cloud Scheduler with an OIDC token: --oidc-service-account-email=<an email in CLOUD0_JOBS_INVOKERS> --oidc-token-audience=<CLOUD0_JOBS_AUDIENCE>."
+	jobsNotConfigHint  = "Set CLOUD0_JOBS_AUDIENCE (the audience Cloud Scheduler puts in its OIDC token, e.g. this endpoint's URL; comma-separated when several jobs use different audiences) and CLOUD0_JOBS_INVOKERS (comma-separated service-account emails allowed to call it), then restart."
+	jobsAuthHint       = "Call it from Cloud Scheduler with an OIDC token: --oidc-service-account-email=<an email in CLOUD0_JOBS_INVOKERS> --oidc-token-audience=<one of CLOUD0_JOBS_AUDIENCE>."
 	defaultThresholdPc = 20
 )
 
@@ -44,6 +44,7 @@ type JobsDeps struct {
 
 func (d Deps) registerJobs(r *router) {
 	r.handle(http.MethodPost, jobsPrefix+"/spend-check", d.handleSpendCheck)
+	r.handle(http.MethodPost, jobsPrefix+"/refresh", d.handleJobRefresh)
 	r.mux.Handle(jobsPrefix+"/", wrap(r.deps.Logger, func(_ http.ResponseWriter, req *http.Request) *APIError {
 		return ErrNotFound("No job at " + req.URL.Path + ".")
 	}))
@@ -120,17 +121,23 @@ func (b spendCheckBody) resolve() (float64, float64, []string, *APIError) {
 	return x, min, periods, nil
 }
 
-func (d Deps) handleSpendCheck(w http.ResponseWriter, r *http.Request) *APIError {
+// jobCaller answers 503 jobs_not_configured when the jobs are off, else
+// authorizes the request (authorizeJob) and returns the caller's email.
+func (d Deps) jobCaller(r *http.Request) (string, *APIError) {
 	if !d.Config.JobsConfigured() || d.Jobs == nil || d.Jobs.Verifier == nil {
-		return (&APIError{Status: http.StatusServiceUnavailable, Code: "jobs_not_configured",
+		return "", (&APIError{Status: http.StatusServiceUnavailable, Code: "jobs_not_configured",
 			Message: "Scheduled jobs are not configured on this server."}).WithHint(jobsNotConfigHint)
 	}
-	caller, aerr := d.authorizeJob(r)
+	return d.authorizeJob(r)
+}
+
+func (d Deps) handleSpendCheck(w http.ResponseWriter, r *http.Request) *APIError {
+	caller, aerr := d.jobCaller(r)
 	if aerr != nil {
 		return aerr
 	}
 	var body spendCheckBody
-	if aerr := decodeJobsBody(w, r, &body); aerr != nil {
+	if aerr := decodeJobsBody(w, r, &body, `Send {"threshold_pct": 20, "min_amount": 100, "periods": ["day", "week", "month"]} (every field optional).`); aerr != nil {
 		return aerr
 	}
 	x, min, periods, aerr := body.resolve()
@@ -167,7 +174,7 @@ func (d Deps) handleSpendCheck(w http.ResponseWriter, r *http.Request) *APIError
 
 // decodeJobsBody reads at most one JSON object (≤ 64 KiB, no unknown
 // fields); an empty body leaves v at its zero value (all defaults).
-func decodeJobsBody(w http.ResponseWriter, r *http.Request, v any) *APIError {
+func decodeJobsBody(w http.ResponseWriter, r *http.Request, v any, hint string) *APIError {
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxJobsBodyBytes))
 	if err != nil {
 		return ErrInvalidRequest("The request body is larger than 64 KiB.")
@@ -179,7 +186,7 @@ func decodeJobsBody(w http.ResponseWriter, r *http.Request, v any) *APIError {
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		return ErrInvalidRequest("The request body is not valid JSON for this endpoint.").
-			WithHint(`Send {"threshold_pct": 20, "min_amount": 100, "periods": ["day", "week", "month"]} (every field optional).`)
+			WithHint(hint)
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return ErrInvalidRequest("The request body must contain exactly one JSON object.")

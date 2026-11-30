@@ -45,6 +45,10 @@ func TestChannelToViewMasksAndWarns(t *testing.T) {
 	if len(verified.Warnings) != 0 {
 		t.Fatalf("verified email must not warn: %v", verified.Warnings)
 	}
+	unspec := channelToView(&monitoringpb.NotificationChannel{Type: "email", Labels: map[string]string{"email_address": "alerts@example.com"}, VerificationStatus: monitoringpb.NotificationChannel_VERIFICATION_STATUS_UNSPECIFIED})
+	if unspec.VerificationStatus != "VERIFICATION_STATUS_UNSPECIFIED" || len(unspec.Warnings) != 0 {
+		t.Fatalf("UNSPECIFIED email (normal) must not warn: %+v", unspec)
+	}
 	hook := channelToView(&monitoringpb.NotificationChannel{Type: "webhook_tokenauth", Labels: map[string]string{"url": "https://secret.example.invalid/hook?k=SECRET"}})
 	if hook.Address != "" {
 		t.Fatalf("webhook address must be empty, got %q", hook.Address)

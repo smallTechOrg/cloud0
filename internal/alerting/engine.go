@@ -257,7 +257,7 @@ func (e *engine) channelWarnings(ctx context.Context, names []string) []string {
 			out = append(out, fmt.Sprintf("Notification channel %s was not found in %s: notifications would not be delivered.", n, proj))
 		case !found.Enabled:
 			out = append(out, fmt.Sprintf("Notification channel %q is disabled: notifications would not be delivered.", found.DisplayName))
-		case found.VerificationStatus != "VERIFIED" && (found.Type == "email" || found.VerificationStatus == "UNVERIFIED"):
+		case IsUnverified(found.VerificationStatus):
 			out = append(out, fmt.Sprintf("Channel %q is not verified: notifications may not be delivered. Open the channel in the console and verify it.", found.DisplayName))
 		}
 	}

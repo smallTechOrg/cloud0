@@ -72,9 +72,31 @@ func TestVerify(t *testing.T) {
 			t.Errorf("%s: err = %v, want ErrInvalidToken", name, err)
 		}
 	}
+	// An empty audience never matches, even when configured as "".
+	if _, err := oidc.NewGoogle("").Verify(ctx, is.Sign(claims(func(m map[string]any) { m["aud"] = "" }), nil, "")); !errors.Is(err, oidc.ErrInvalidToken) {
+		t.Errorf("empty audience accepted: %v", err)
+	}
 	// Keys are cached: the unknown-kid refetch is rate limited, so only a
 	// couple of fetches happen for all the checks above.
 	if n := is.Fetches.Load(); n < 1 || n > 2 {
 		t.Errorf("jwks fetched %d times", n)
+	}
+}
+
+func TestVerifyAudienceList(t *testing.T) {
+	is := oidctest.New()
+	defer is.Close()
+	v := oidc.NewGoogle("https://cloud0.example/api/jobs/spend-check", "https://cloud0.example/api/jobs/refresh")
+	v.JWKSURL = is.URL()
+	v.Now = func() time.Time { return now }
+	ctx := context.Background()
+	for _, aud := range []string{"https://cloud0.example/api/jobs/spend-check", "https://cloud0.example/api/jobs/refresh"} {
+		c, err := v.Verify(ctx, is.Sign(claims(func(m map[string]any) { m["aud"] = aud }), nil, ""))
+		if err != nil || c.Audience != aud {
+			t.Errorf("%s: %+v %v", aud, c, err)
+		}
+	}
+	if _, err := v.Verify(ctx, is.Sign(claims(func(m map[string]any) { m["aud"] = "https://cloud0.example/api/jobs/other" }), nil, "")); !errors.Is(err, oidc.ErrInvalidToken) {
+		t.Errorf("unlisted audience: %v", err)
 	}
 }
