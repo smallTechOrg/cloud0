@@ -109,12 +109,23 @@ func (d Deps) handleErrorsTable(w http.ResponseWriter, r *http.Request) *APIErro
 	if aerr != nil {
 		return aerr
 	}
-	resp := errorsTableResponse{Week: week.String(), Scope: scope, GeneratedAt: now.Truncate(time.Second), Rows: []errorRowTriaged{}}
+	resp, _, aerr := d.errorsTable(r, week, scope, now)
+	if aerr != nil {
+		return aerr
+	}
+	writeJSON(w, http.StatusOK, resp)
+	return nil
+}
+
+// errorsTable builds GET /errors/table for one week and scope; fetched is
+// false when the week has no stored error batch (also used by the summary).
+func (d Deps) errorsTable(r *http.Request, week isoweek.Week, scope string, now time.Time) (resp errorsTableResponse, fetched bool, aerr *APIError) {
+	resp = errorsTableResponse{Week: week.String(), Scope: scope, GeneratedAt: now.Truncate(time.Second), Rows: []errorRowTriaged{}}
 	resp.Summary = errorsrc.Summarize(nil)
 	resp.Summary.Headline = "No error data fetched for this week yet."
 	batch, rows, ok, aerr := d.latestErrors(r, week, scope)
 	if aerr != nil {
-		return aerr
+		return resp, false, aerr
 	}
 	if ok {
 		cur := isoweek.StatusAt(week, now, d.settle())
@@ -122,7 +133,7 @@ func (d Deps) handleErrorsTable(w http.ResponseWriter, r *http.Request) *APIErro
 		resp.Snapshot = snapshotRef(batch.RunID, batch.FetchedAt, batch.StatusAtFetch, batch.RunID, batch.RowCount, cur)
 		prevID, prevRows, aerr := d.prevWeekRows(r, week)
 		if aerr != nil {
-			return aerr
+			return resp, false, aerr
 		}
 		results := make([]errorsrc.TriageResult, len(rows))
 		for i, row := range rows {
@@ -150,6 +161,5 @@ func (d Deps) handleErrorsTable(w http.ResponseWriter, r *http.Request) *APIErro
 			addTo(&resp.Totals.Occurrences, row.Occurrences)
 		}
 	}
-	writeJSON(w, http.StatusOK, resp)
-	return nil
+	return resp, ok, nil
 }

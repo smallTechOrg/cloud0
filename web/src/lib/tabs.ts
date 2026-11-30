@@ -3,6 +3,7 @@
 // StubPanel; the description is the exact paragraph the stub shows.
 
 export type TabId =
+  | 'summary'
   | 'cost'
   | 'metrics'
   | 'errors'
@@ -25,6 +26,13 @@ export interface TabDef {
 }
 
 export const TABS: readonly TabDef[] = [
+  {
+    id: 'summary',
+    label: 'Summary',
+    phase: 1,
+    description:
+      'The home page: broken Cloud Run resources, open incidents, spend increases, budgets, unattributed cost, alert coverage, stuck infra changes, stale data, errors and rightsizing, most severe first.',
+  },
   { id: 'cost', label: 'Cost', phase: 1, description: 'Cost by service per ISO week, net of credits.' },
   {
     id: 'metrics',
@@ -101,10 +109,13 @@ export const TABS: readonly TabDef[] = [
 
 const TAB_IDS = new Set<string>(TABS.map((t) => t.id));
 
-/** `#metrics` → `metrics`; anything unknown (or empty) → `cost`. */
+/** The landing tab (no hash, or an unknown one). */
+export const HOME_TAB: TabId = 'summary';
+
+/** `#metrics` → `metrics`; anything unknown (or empty) → the Summary home page. */
 export function tabFromHash(hash: string): TabId {
   const id = hash.replace(/^#/, '');
-  return TAB_IDS.has(id) ? (id as TabId) : 'cost';
+  return TAB_IDS.has(id) ? (id as TabId) : HOME_TAB;
 }
 
 export function tabById(id: TabId): TabDef {

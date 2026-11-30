@@ -895,6 +895,8 @@ Net cost (cost + credits) from `CLOUD0_BILLING_EXPORT_TABLE`, bucketed by `usage
 ```
 `findings` sorted by `increase_pct` desc (`[]` when none); `checked` = comparisons made (pairs with previous spend > 0).
 
+Every successful run is also stored (table `spend_check_runs`, migration 0007: the run's settings, `checked` and its `findings` as JSON; the newest 60 runs are kept) so `GET /api/v1/summary` can show the latest run's breaches. A failure to store is logged and does not fail the job.
+
 | HTTP | `code` | When |
 |---|---|---|
 | 400 | `invalid_request` | bad body / out-of-range value / unknown period |
@@ -931,3 +933,41 @@ A step that finds another refresh running is **skipped** (not waited on). A sour
 | 401 | `unauthorized` | as for spend-check |
 | 409 | `refresh_in_progress` | every step was skipped because another refresh was running (Cloud Scheduler retries) |
 | 503 | `jobs_not_configured` / `jobs_auth_unavailable` | as for spend-check |
+
+## Summary (home page, 2026-12-01)
+
+### `GET /api/v1/summary`
+The home page's health checklist: the major issues across `CLOUD0_GCP_PROJECTS`, each with a one-line explanation, its key number and a link to the tab with the details. No query parameters. **Always 200** (except the password gate): every check runs concurrently under its own timeout (20 s); a check whose source fails, times out or panics is returned with `status: "unknown"` and `error`, never failing the response.
+
+200:
+```json
+{"generated_at": "2026-12-01T09:00:00Z", "currency": "INR",
+ "checks": [
+   {"id": "cloud_run", "status": "critical", "title": "Broken Cloud Run services and jobs",
+    "detail": "3 resources cannot run (24 services and 14 jobs checked).", "value": 3, "unit": "count",
+    "items": [{"label": "job example-job", "detail": "example-project · us-central1 — Image '…' not found. (since 2026-11-30)",
+               "link": "https://console.cloud.google.com/run/jobs/details/us-central1/example-job/executions?project=example-project"}],
+    "link": "https://console.cloud.google.com/run?project=example-project"},
+   {"id": "incidents", "status": "unknown", "title": "Open alert incidents", "detail": "Could not be checked: …", "value": null,
+    "items": [], "link": "#incidents", "error": "…"},
+   {"id": "data_freshness", "status": "ok", "title": "Cost data freshness", "detail": "The last successful refresh (run 41, 2026-W49) finished 5 h ago, …",
+    "value": 5, "unit": "hours", "items": [], "link": "#cost"}],
+ "counts": {"critical": 1, "warning": 0, "unknown": 1, "ok": 1}}
+```
+- `checks` are ordered `critical`, `warning`, `unknown`, `ok` (the order below within a status). `status` ∈ `ok|warning|critical|unknown`.
+- `value` is the key number (`null` when none) in `unit` ∈ `count|currency|percent|hours` (`currency` = `currency`, per month).
+- `items` (≤ 10, `[]` when none) are the detail lines; `link` on a check or item is an in-app tab (`#incidents`) or an external URL (GCP console, pull request).
+- `error` is present only on `unknown` checks whose source failed.
+
+| `id` | Source | Status |
+|---|---|---|
+| `cloud_run` | Cloud Run Admin API: v2 `services.list` on `locations/-` (terminal condition, other failed conditions) and v1 `namespaces.jobs.list` on the global endpoint (v2 `jobs.list` rejects the `-` location): job `Ready` condition false (e.g. image deleted), latest execution `EXECUTION_FAILED`. Needs `roles/run.viewer`. Cached 3 min. | `critical` when a service's terminal condition failed or a job is not ready; `warning` when only a latest revision/execution failed; `unknown` when no project could be listed |
+| `incidents` | open incidents per project (as `GET /alerts/incidents`) | `critical` when one is CRITICAL or ERROR, `warning` otherwise, `ok` when none |
+| `spend_increases` | the latest stored `POST /api/jobs/spend-check` run | `warning` with its breaches (period, project, service, % and amounts); `unknown` when none ran or the latest is older than 48 h |
+| `budgets` | `GET /targets` for the current month (account and product targets) and GCP budgets of a fixed amount whose projects are all configured (budgets filtered by service or on last period's spend are noted, not compared) | `warning` for every target or budget the month's forecast exceeds; `unknown` without a month snapshot |
+| `unattributed` | the last settled week's attribution (as `GET /attribution/unattributed`): share of net cost with no product and the top 3 items. Shared cost (product `common`/`shared`) is not counted | `warning` at ≥ 10 % |
+| `alert_coverage` | `GET /alerts/coverage` | `warning` listing resources with a signal no alert covers |
+| `infra_changes` | `GET /alerts/changes`: cloud0 pull requests in `plan_failed`, `merge_blocked` or `apply_failed` | `warning`; `ok` when the infra repo is not configured |
+| `data_freshness` | the newest `runs` row with status `ok`/`partial` | `warning` when older than 36 h or none |
+| `errors` | the Errors table of the current week (the previous one when the current is not fetched) | `warning` when a service needs attention (with the triage reasons) |
+| `rightsizing` | `GET /rightsizing` for the last settled week | `warning` when the estimated monthly saving is ≥ 1 % of the week's net × monthly factor |

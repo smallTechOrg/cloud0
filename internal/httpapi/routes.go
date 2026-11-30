@@ -66,5 +66,6 @@ func registerRoutes(mux *http.ServeMux, deps Deps) {
 	deps.registerAttributionRoutes(r)
 	deps.registerDaily(r)
 	deps.registerJobs(r)
+	deps.registerSummary(r)
 	r.finish()
 }

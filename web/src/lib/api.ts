@@ -3,6 +3,7 @@
 // failure (server down, wrong origin) is also an ApiError with code
 // "unreachable" and status 0 so components have one error shape to render.
 
+import type { SummaryResponse } from './summaryTypes';
 import type {
   DailyBy,
   DailyResponse,
@@ -156,6 +157,11 @@ function query(params: Record<string, string | number | undefined>): string {
 /** Signs in with CLOUD0_PASSWORD; the server sets the session cookie. */
 export function postLogin(password: string): Promise<{ ok: true }> {
   return request<{ ok: true }>('/login', jsonInit('POST', { password }));
+}
+
+/** The home page's health checklist; always 200 (a failing source makes its check "unknown"). */
+export function getSummary(): Promise<SummaryResponse> {
+  return request<SummaryResponse>('/summary');
 }
 
 export function getHealth(): Promise<Health> {

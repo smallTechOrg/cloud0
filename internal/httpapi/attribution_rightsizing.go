@@ -93,7 +93,6 @@ func (d Deps) handleRightsizing(w http.ResponseWriter, r *http.Request) *APIErro
 	if d.Attribution == nil {
 		return rsErrNotConfigured()
 	}
-	ctx := r.Context()
 	now := d.now()
 	q := r.URL.Query()
 	scope, aerr := d.scopeParam(q.Get("scope"))
@@ -104,9 +103,23 @@ func (d Deps) handleRightsizing(w http.ResponseWriter, r *http.Request) *APIErro
 	if aerr != nil {
 		return aerr
 	}
+	resp, aerr := d.rightsizing(r.Context(), week, scope, now)
+	if aerr != nil {
+		return aerr
+	}
+	writeJSON(w, http.StatusOK, resp)
+	return nil
+}
+
+// rightsizing computes GET /rightsizing for one week and scope (also used by
+// the summary).
+func (d Deps) rightsizing(ctx context.Context, week isoweek.Week, scope string, now time.Time) (attribution.RightsizingResponse, *APIError) {
+	if d.Attribution == nil {
+		return attribution.RightsizingResponse{}, rsErrNotConfigured()
+	}
 	th, err := d.rightsizingThresholds(ctx)
 	if err != nil {
-		return ErrInternal(err)
+		return attribution.RightsizingResponse{}, ErrInternal(err)
 	}
 	weeks := weekList(week, th.Weeks)
 
@@ -125,7 +138,7 @@ func (d Deps) handleRightsizing(w http.ResponseWriter, r *http.Request) *APIErro
 			continue
 		}
 		if err != nil {
-			return ErrInternal(err)
+			return attribution.RightsizingResponse{}, ErrInternal(err)
 		}
 		for _, row := range rows {
 			if row.Group != gcpsource.GroupVM || row.Resource == "" || (scope != store.ScopeAll && row.Project != scope) {
@@ -165,7 +178,7 @@ func (d Deps) handleRightsizing(w http.ResponseWriter, r *http.Request) *APIErro
 	// --- stored billing rows ---
 	latest, err := store.LatestPerWeek(ctx, d.Store.DB, weeks[0], week)
 	if err != nil {
-		return ErrInternal(err)
+		return attribution.RightsizingResponse{}, ErrInternal(err)
 	}
 	ids := []int64{}
 	idWeek := map[int64]isoweek.Week{}
@@ -182,7 +195,7 @@ func (d Deps) handleRightsizing(w http.ResponseWriter, r *http.Request) *APIErro
 	if len(ids) > 0 {
 		byID, err := store.RowsForSnapshots(ctx, d.Store.DB, ids, scope)
 		if err != nil {
-			return ErrInternal(err)
+			return attribution.RightsizingResponse{}, ErrInternal(err)
 		}
 		for _, id := range ids {
 			rows := make([]attribution.CostRow, 0, len(byID[id]))
@@ -240,13 +253,12 @@ func (d Deps) handleRightsizing(w http.ResponseWriter, r *http.Request) *APIErro
 			total += *c.EstimatedMonthlySaving
 		}
 	}
-	writeJSON(w, http.StatusOK, attribution.RightsizingResponse{
+	return attribution.RightsizingResponse{
 		Week: week.String(), Scope: scope, Currency: d.Config.Currency, GeneratedAt: now.Truncate(time.Second),
 		MonthlyFactor: math.Round(attribution.MonthlyFactor*1e6) / 1e6,
 		Thresholds:    th, Sources: sources, Candidates: cands,
 		Totals: attribution.RightsizingTotals{Count: len(cands), EstimatedMonthlySaving: math.Round(total*100) / 100},
-	})
-	return nil
+	}, nil
 }
 
 func rsCostRow(sr store.SnapshotRow) attribution.CostRow {

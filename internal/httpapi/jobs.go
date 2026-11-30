@@ -16,6 +16,7 @@ import (
 	"github.com/smallTechOrg/cloud0/internal/billing"
 	"github.com/smallTechOrg/cloud0/internal/oidc"
 	"github.com/smallTechOrg/cloud0/internal/spendcheck"
+	"github.com/smallTechOrg/cloud0/internal/store"
 )
 
 // jobsPrefix is outside /api/v1 and outside the password gate: job endpoints
@@ -164,12 +165,31 @@ func (d Deps) handleSpendCheck(w http.ResponseWriter, r *http.Request) *APIError
 	if err := spendcheck.WriteLogLines(out, res.Findings); err != nil && d.Logger != nil {
 		d.Logger.ErrorContext(r.Context(), "jobs.spend_check.log", slog.String("error", err.Error()))
 	}
+	d.storeSpendCheck(r.Context(), res, caller)
 	if d.Logger != nil {
 		d.Logger.InfoContext(r.Context(), "jobs.spend_check", slog.String("caller", caller),
 			slog.Int("findings", len(res.Findings)), slog.Int("checked", res.Checked))
 	}
 	writeJSON(w, http.StatusOK, res)
 	return nil
+}
+
+// storeSpendCheck keeps the run (and its breaches) for the Summary page. A
+// failure is logged and never fails the job: the log lines are already out.
+func (d Deps) storeSpendCheck(ctx context.Context, res spendcheck.Result, caller string) {
+	if d.Store == nil {
+		return
+	}
+	findings, err := json.Marshal(res.Findings)
+	if err == nil {
+		_, err = store.InsertSpendCheckRun(ctx, d.Store.DB, store.SpendCheckRun{
+			RanAt: res.GeneratedAt, SettledUntil: res.SettledUntil, ThresholdPct: res.ThresholdPct, MinAmount: res.MinAmount,
+			Currency: res.Currency, Checked: res.Checked, Findings: findings, Caller: caller,
+		})
+	}
+	if err != nil && d.Logger != nil {
+		d.Logger.ErrorContext(ctx, "jobs.spend_check.store", slog.String("error", err.Error()))
+	}
 }
 
 // decodeJobsBody reads at most one JSON object (≤ 64 KiB, no unknown

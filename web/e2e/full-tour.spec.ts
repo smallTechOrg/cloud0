@@ -4,6 +4,7 @@ import { expect, test } from '@playwright/test';
 test.setTimeout(240_000);
 
 const PANELS: Array<[string, string]> = [
+  ['summary', 'summary-panel'],
   ['cost', 'cost-table'],
   ['metrics', 'metrics-panel'],
   ['errors', 'errors-panel'],
@@ -17,10 +18,10 @@ const PANELS: Array<[string, string]> = [
   ['targets', 'targets-panel'],
 ];
 
-const HEADED = new Set(['attribution', 'alerts', 'incidents', 'budgets', 'rightsizing']);
+const HEADED = new Set(['summary', 'attribution', 'alerts', 'incidents', 'budgets', 'rightsizing']);
 
 test('every tab renders its panel with no error banner; Vendors is the labelled stub', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/#cost');
   await expect(page.getByTestId('api-status')).toContainText('connected', { timeout: 15_000 });
   await expect(page.getByTestId('week-picker')).toBeEnabled({ timeout: 15_000 });
 
