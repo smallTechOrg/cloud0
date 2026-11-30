@@ -21,6 +21,7 @@ import (
 	"github.com/smallTechOrg/cloud0/internal/labeler"
 	"github.com/smallTechOrg/cloud0/internal/runhealth"
 	"github.com/smallTechOrg/cloud0/internal/store"
+	"google.golang.org/api/option"
 )
 
 // buildAlerts wires the /alerts and /budgets endpoints. Every GCP call is a
@@ -62,7 +63,10 @@ func buildAlerts(ctx context.Context, cfg config.Config, st *store.Store, logger
 	if len(cfg.Projects) > 0 {
 		quotaProject = cfg.Projects[0]
 	}
-	bc, err := budgets.New(ctx, cfg.BillingAccountID, quotaProject)
+	// Passing an option makes the client read with ADC; with none it is
+	// "not configured" and every budget read failed.
+	bc, err := budgets.New(ctx, cfg.BillingAccountID, quotaProject,
+		option.WithScopes("https://www.googleapis.com/auth/cloud-platform"))
 	if err != nil {
 		return fail("budgets_client", err)
 	}
