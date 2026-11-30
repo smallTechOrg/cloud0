@@ -10,7 +10,8 @@
 # CLOUD0_GCP_PROJECTS, CLOUD0_BIGQUERY_PROJECT, CLOUD0_BILLING_EXPORT_TABLE, CLOUD0_PASSWORD, CLOUD0_DATABASE_URL,
 # and optionally CLOUD0_BILLING_ACCOUNT_ID, CLOUD0_OPENROUTER_API_KEY, CLOUD0_IAC_REPO, CLOUD0_GITHUB_APP_ID,
 # CLOUD0_GITHUB_APP_INSTALLATION_ID (alert changes become pull requests on that infra repo; the App's private key is the
-# Secret Manager secret cloud0-github-app-key), CLOUD0_JOBS_AUDIENCE and CLOUD0_JOBS_INVOKERS (scheduled jobs).
+# Secret Manager secret cloud0-github-app-key), CLOUD0_JOBS_AUDIENCE and CLOUD0_JOBS_INVOKERS (scheduled jobs),
+# CLOUD0_MCP_TOKEN (bearer token(s) for the read-only MCP endpoint /mcp used by Zer0; unset = disabled).
 # Optional repository *variables* CLOUD0_IAC_BRANCH, CLOUD0_IAC_DIR and CLOUD0_IAC_AUTOMERGE override their defaults.
 # The Cost table layout is not secret and comes from optional repository *variables* CLOUD0_COST_COLUMNS and
 # CLOUD0_VENDOR_COLUMNS (unset = columns follow the billing data; see .env.example for the syntax).
@@ -135,6 +136,7 @@ jobs:
           CLOUD0_IAC_AUTOMERGE: ${{ vars.CLOUD0_IAC_AUTOMERGE }}
           CLOUD0_JOBS_AUDIENCE: ${{ secrets.CLOUD0_JOBS_AUDIENCE }}
           CLOUD0_JOBS_INVOKERS: ${{ secrets.CLOUD0_JOBS_INVOKERS }}
+          CLOUD0_MCP_TOKEN: ${{ secrets.CLOUD0_MCP_TOKEN }}
         run: |
           set -euo pipefail
           # cloud0 never writes alerting config to GCP: Apply opens a pull request on the infra repo through a GitHub
@@ -166,7 +168,7 @@ jobs:
           env = {k: os.environ[k] for k in ["CLOUD0_GCP_PROJECTS", "CLOUD0_BIGQUERY_PROJECT", "CLOUD0_BILLING_EXPORT_TABLE", "CLOUD0_PASSWORD", "CLOUD0_DATABASE_URL"]}
           env.update({k: os.environ[k] for k in ["CLOUD0_BILLING_ACCOUNT_ID", "CLOUD0_OPENROUTER_API_KEY", "CLOUD0_LABELS_CREDENTIALS", "CLOUD0_COST_COLUMNS", "CLOUD0_VENDOR_COLUMNS",
                                                  "CLOUD0_IAC_REPO", "CLOUD0_GITHUB_APP_ID", "CLOUD0_GITHUB_APP_INSTALLATION_ID", "CLOUD0_GITHUB_APP_KEY_FILE",
-                                                 "CLOUD0_IAC_BRANCH", "CLOUD0_IAC_DIR", "CLOUD0_IAC_AUTOMERGE", "CLOUD0_JOBS_AUDIENCE", "CLOUD0_JOBS_INVOKERS"] if os.environ.get(k)})
+                                                 "CLOUD0_IAC_BRANCH", "CLOUD0_IAC_DIR", "CLOUD0_IAC_AUTOMERGE", "CLOUD0_JOBS_AUDIENCE", "CLOUD0_JOBS_INVOKERS", "CLOUD0_MCP_TOKEN"] if os.environ.get(k)})
           env.update(CLOUD0_LOG_LEVEL="info")
           open(sys.argv[1], "w").write("".join(f"{k}: {json.dumps(v)}\n" for k, v in env.items()))
           PY

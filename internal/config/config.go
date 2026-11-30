@@ -126,6 +126,10 @@ type Config struct {
 	// emails allowed to. Either empty = jobs disabled.
 	JobsAudiences []string
 	JobsInvokers  []string
+	// MCPTokens (CLOUD0_MCP_TOKEN, comma-separated) are the bearer tokens that
+	// may call the read-only MCP endpoint POST /mcp. Empty = endpoint disabled
+	// (always 401).
+	MCPTokens []string
 
 	// Test-only knobs, read here so every variable has one home.
 	SmokeWeek isoweek.Week
@@ -254,6 +258,7 @@ func Load(getenv func(string) string) (Config, error) {
 
 	errs = append(errs, loadIaC(get, &cfg)...)
 
+	cfg.MCPTokens = splitList(get("CLOUD0_MCP_TOKEN"))
 	cfg.JobsAudiences = splitList(get(EnvJobsAudience))
 	cfg.JobsInvokers = splitList(get(EnvJobsInvokers))
 	for _, e := range cfg.JobsInvokers {
@@ -313,6 +318,7 @@ func (c Config) Redacted() map[string]any {
 		"github_app_key_file":   appKey,
 		"jobs_audience_set":     len(c.JobsAudiences) > 0,
 		"jobs_invokers":         len(c.JobsInvokers),
+		"mcp_enabled":           len(c.MCPTokens) > 0,
 		"openrouter_api_key":    orKey,
 		"password":              password,
 		"llm_model":             c.LLMModel,

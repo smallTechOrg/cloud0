@@ -219,6 +219,8 @@ Off when `CLOUD0_PASSWORD` is unset (local use): nothing below applies and `/api
 ### `POST /api/v1/login`
 Body: `{"password": "text"}`. Match → 200 `{"ok": true}` plus the session cookie. Mismatch → 401 `invalid_password`. Malformed body → 400 `invalid_request`.
 
+Exception: `POST /mcp` (the read-only MCP endpoint, `spec/mcp.md`) is never behind the password; it requires its own bearer token.
+
 ## Phase 2 additions (frozen)
 
 Same envelope, `WeekID`/`Scope` rules and error handling as Phase 1. New error codes (add to the table above):

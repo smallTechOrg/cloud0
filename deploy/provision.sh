@@ -15,7 +15,7 @@
 # The repo is public, so identifiers go to GitHub repository secrets, never into the workflow: the project id and
 # number, plus CLOUD0_GCP_PROJECTS, CLOUD0_BIGQUERY_PROJECT, CLOUD0_BILLING_EXPORT_TABLE and the optional
 # CLOUD0_BILLING_ACCOUNT_ID / CLOUD0_OPENROUTER_API_KEY / CLOUD0_IAC_REPO / CLOUD0_GITHUB_APP_ID /
-# CLOUD0_GITHUB_APP_INSTALLATION_ID / CLOUD0_JOBS_AUDIENCE / CLOUD0_JOBS_INVOKERS, read from the environment or ./.env
+# CLOUD0_GITHUB_APP_INSTALLATION_ID / CLOUD0_JOBS_AUDIENCE / CLOUD0_JOBS_INVOKERS / CLOUD0_MCP_TOKEN, read from the environment or ./.env
 # (values are never printed).
 # CLOUD0_PASSWORD (required by the deploy: the URL is public) is read from the environment only, never .env, where it
 # would also put local runs and the e2e suite behind the password:
@@ -237,7 +237,7 @@ echo "== GitHub repository secrets ($GH_REPO)"
 put GCP_PROJECT_ID "$PROJECT"
 put GCP_PROJECT_NUMBER "$PROJECT_NUMBER"
 for k in CLOUD0_GCP_PROJECTS CLOUD0_BIGQUERY_PROJECT CLOUD0_BILLING_EXPORT_TABLE CLOUD0_BILLING_ACCOUNT_ID CLOUD0_OPENROUTER_API_KEY \
-  CLOUD0_IAC_REPO CLOUD0_GITHUB_APP_ID CLOUD0_GITHUB_APP_INSTALLATION_ID CLOUD0_JOBS_AUDIENCE CLOUD0_JOBS_INVOKERS; do
+  CLOUD0_IAC_REPO CLOUD0_GITHUB_APP_ID CLOUD0_GITHUB_APP_INSTALLATION_ID CLOUD0_JOBS_AUDIENCE CLOUD0_JOBS_INVOKERS CLOUD0_MCP_TOKEN; do
   put "$k" "$(setting "$k")"
 done
 put CLOUD0_PASSWORD "${CLOUD0_PASSWORD:-}"

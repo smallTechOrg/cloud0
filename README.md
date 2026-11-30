@@ -76,6 +76,7 @@ cp .env.example .env
 | `CLOUD0_JOBS_INVOKERS` | no | unset | Comma-separated service-account emails allowed to call `/api/jobs/*`. Either unset = jobs answer `503 jobs_not_configured`. |
 | `CLOUD0_LABELS_CREDENTIALS` | no | unset | Absolute path to the **labels-writer** service-account key (a third, separate account; see "Assign products and labels"). Unset = the Attribution tab still assigns products with cloud0 rules and shows `gcloud` / Terraform for labels, but cannot write them. Secret: keep the key outside the repo. |
 | `CLOUD0_PASSWORD` | no (yes on Cloud Run) | unset | Puts every page and API call behind this password: browsers sign in once on `/login` (one password field, no username; a 30-day session cookie), scripts send it with HTTP Basic auth and an empty username (`curl -u :PASSWORD`). Unset = no login (local use). Changing it signs everyone out. Leave it out of `.env`, or the e2e suite is locked out too. Secret. |
+| `CLOUD0_MCP_TOKEN` | no | unset | Bearer token(s), comma-separated, for the read-only MCP endpoint `POST /mcp` used by the Zer0 master agent (see `spec/mcp.md`). Unset/empty = endpoint disabled (always 401). The route bypasses the password gate but never the token check. Secret: generate with `openssl rand -hex 32`. |
 | `CLOUD0_SMOKE_WEEK` | tests only | `2026-W42` | A known complete, non-empty week for smoke/e2e tests. |
 | `CLOUD0_E2E_PORT` | tests only | `8097` | Port Playwright starts the binary on. |
 

@@ -123,7 +123,8 @@ func (g *passwordGate) wrap(next http.Handler) http.Handler {
 			return
 		}
 		// Job endpoints authenticate with a Google OIDC token of their own.
-		if public(r) || isJobPath(r.URL.Path) || g.validSession(r) || g.basicOK(r) {
+		// /mcp has its own bearer-token check (mcp.go); it is never open.
+		if public(r) || isJobPath(r.URL.Path) || r.URL.Path == mcpPath || g.validSession(r) || g.basicOK(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
