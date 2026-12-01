@@ -78,7 +78,7 @@ export const API_BASE = '/api/v1';
 
 export const UNREACHABLE_CODE = 'unreachable';
 
-/** Code of the 401 the API answers when CLOUD0_PASSWORD is set and there is no session. */
+/** Code of the 401 the API answers when there is no Zer0 session. */
 const UNAUTHORIZED_CODE = 'unauthorized';
 
 function isErrorEnvelope(v: unknown): v is ErrorEnvelope {
@@ -156,11 +156,12 @@ function query(params: Record<string, string | number | undefined>): string {
 
 /** Who is signed in, and which sign-in this server offers (public; spec/api.md → Access). */
 export interface SessionInfo {
-  sign_in: { zer0: boolean; password: boolean };
+  /** "Sign in with Google" through Zer0: the only way in. */
+  sign_in: { zer0: boolean };
   signed_in: boolean;
   user: {
-    /** "zer0" (Sign in with Google), "password" (break-glass / legacy) or "none" (no sign-in on this server). */
-    method: 'zer0' | 'password' | 'none';
+    /** "zer0" (Sign in with Google). */
+    method: 'zer0';
     email?: string;
     name?: string;
     tenant?: string;
@@ -170,11 +171,6 @@ export interface SessionInfo {
 
 export function getSession(): Promise<SessionInfo> {
   return request<SessionInfo>('/session');
-}
-
-/** Signs in with CLOUD0_PASSWORD; the server sets the session cookie. */
-export function postLogin(password: string): Promise<{ ok: true }> {
-  return request<{ ok: true }>('/login', jsonInit('POST', { password }));
 }
 
 /** The home page's health checklist; always 200 (a failing source makes its check "unknown"). */

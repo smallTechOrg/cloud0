@@ -182,7 +182,7 @@ func TestZer0Web_SignInAndSession(t *testing.T) {
 	res, b := w.req(t, http.MethodGet, sessionPath, "")
 	var s SessionResponse
 	_ = json.Unmarshal(b, &s)
-	if res.StatusCode != 200 || !s.SignIn.Zer0 || s.SignIn.Password || s.SignedIn {
+	if res.StatusCode != 200 || !s.SignIn.Zer0 || s.SignedIn {
 		t.Fatalf("session before: %d %s", res.StatusCode, b)
 	}
 
@@ -374,49 +374,6 @@ func TestZer0Web_Failures(t *testing.T) {
 		if strings.Contains(line, "eyJ") {
 			t.Fatalf("a JWT was logged: %s", line)
 		}
-	}
-}
-
-func TestZer0Web_LegacyPassword(t *testing.T) {
-	// Zer0 sign-in on, CLOUD0_LEGACY_LOGIN unset: the password no longer works.
-	off := newWebFixture(t, func(c *config.Config) { c.Password = testPassword })
-	if res, _ := off.req(t, http.MethodPost, "/api/v1/login", `{"password":"`+testPassword+`"}`); res.StatusCode != 404 {
-		t.Fatalf("password login with legacy off: %d, want 404", res.StatusCode)
-	}
-	r, _ := http.NewRequest(http.MethodGet, off.srv.URL+"/api/v1/config", nil)
-	r.SetBasicAuth("", testPassword)
-	if res, err := noRedirect.Do(r); err != nil || res.StatusCode != 401 {
-		t.Fatalf("basic auth with legacy off: %v %v", res.StatusCode, err)
-	}
-
-	// CLOUD0_LEGACY_LOGIN=true: break-glass password, as admin.
-	on := newWebFixture(t, func(c *config.Config) { c.Password, c.LegacyLogin = testPassword, true })
-	res, _ := on.req(t, http.MethodPost, "/api/v1/login", `{"password":"`+testPassword+`"}`)
-	pw := cookieNamed(res, sessionCookie)
-	if res.StatusCode != 200 || pw == nil {
-		t.Fatalf("legacy login: %d", res.StatusCode)
-	}
-	_, b := on.req(t, http.MethodGet, sessionPath, "", pw)
-	var s SessionResponse
-	_ = json.Unmarshal(b, &s)
-	if !s.SignIn.Zer0 || !s.SignIn.Password || s.User == nil || s.User.Method != "password" || s.User.Role != "admin" {
-		t.Fatalf("session: %s", b)
-	}
-	if res, _ := on.req(t, http.MethodPut, "/api/v1/settings", `{}`, pw); res.StatusCode == 401 || res.StatusCode == 403 {
-		t.Fatalf("legacy admin refused settings: %d", res.StatusCode)
-	}
-	// Zer0 sign-in still works next to it.
-	if c := on.signIn(t, "viewer"); c == nil {
-		t.Fatal("no zer0 session")
-	}
-}
-
-func TestSessionWithoutAnyGate(t *testing.T) {
-	f := newFixture(t, true, phase1Now)
-	_, m := f.do(t, http.MethodGet, sessionPath)
-	user, _ := m["user"].(map[string]any)
-	if m["signed_in"] != true || user["method"] != "none" || user["role"] != "admin" {
-		t.Fatalf("session = %v", m)
 	}
 }
 

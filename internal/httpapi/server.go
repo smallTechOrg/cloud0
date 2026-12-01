@@ -68,7 +68,7 @@ func (d Deps) now() time.Time {
 }
 
 // NewHandler builds the full routing tree: request logging around the
-// sign-in gate (auth.go: Zer0 sign-in and/or CLOUD0_PASSWORD), around the API
+// sign-in gate (auth.go: Zer0 sign-in, the only way in), around the API
 // and the UI. Exposed for httptest-based tests.
 func NewHandler(deps Deps) http.Handler {
 	if deps.Zer0 == nil && deps.Config.Zer0IdentityConfigured() {
@@ -93,13 +93,7 @@ func NewHandler(deps Deps) http.Handler {
 		mux.HandleFunc(zer0CallbackURL, deps.web.handleCallback)
 	}
 	var h http.Handler = mux
-	gate := &authGate{web: deps.web}
-	if deps.Config.PasswordLogin() {
-		gate.pw = newPasswordGate(deps.Config.Password, deps.now)
-	}
-	if gate.pw != nil || gate.web != nil {
-		h = gate.wrap(h)
-	}
+	h = (&authGate{web: deps.web}).wrap(h)
 	return logging.Requests(deps.Logger)(h)
 }
 

@@ -53,7 +53,7 @@ func CurrentMode() Mode {
 // app.html and other unknown paths index.html (SPA fallback, Cache-Control:
 // no-cache), except unknown files with an extension, which are 404s. Every
 // other emitted file is served immutable for a year. Only GET and HEAD are
-// accepted. The password gate (internal/httpapi) decides who may see what.
+// accepted. The sign-in gate (internal/httpapi) decides who may see what.
 func Handler() http.Handler {
 	sub, err := fs.Sub(dist, "dist")
 	if err != nil {

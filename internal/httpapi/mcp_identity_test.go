@@ -18,7 +18,7 @@ import (
 
 // newIdentityFixture is the MCP fixture with Zer0 identity verification on
 // (issuer = a fake Zer0 started for the test).
-func newIdentityFixture(t *testing.T, require bool) (*fixture, *zer0test.Issuer, *time.Time) {
+func newIdentityFixture(t *testing.T) (*fixture, *zer0test.Issuer, *time.Time) {
 	t.Helper()
 	ctx := context.Background()
 	st, err := store.Open(ctx, testenv.TempDB(t))
@@ -34,7 +34,7 @@ func newIdentityFixture(t *testing.T, require bool) (*fixture, *zer0test.Issuer,
 	is.Now = func() time.Time { return now }
 	cfg := testConfig(t)
 	cfg.MCPTokens = []string{"tok"}
-	cfg.Zer0Issuer, cfg.Zer0Tenant, cfg.RequireIdentity = is.URL(), zer0test.Tenant, require
+	cfg.Zer0Issuer, cfg.Zer0Tenant = is.URL(), zer0test.Tenant
 	f := newFixtureOn(t, st, cfg, &fakeSource{rows: phase1Rows}, &now)
 	f.refreshWeek(t, "2026-W42")
 	return f, is, &now
@@ -74,7 +74,7 @@ func toolText(r map[string]any) string {
 var listWeeksCall = rpc(5, "tools/call", `{"name":"list_weeks","arguments":{"from":"2026-W41","to":"2026-W42"}}`)
 
 func TestMCPIdentity_Cases(t *testing.T) {
-	f, is, _ := newIdentityFixture(t, false)
+	f, is, _ := newIdentityFixture(t)
 	other, _ := rsa.GenerateKey(rand.Reader, 2048)
 	with := func(mut func(map[string]any)) string {
 		c := is.IdentityClaims("viewer")
@@ -127,7 +127,7 @@ func TestMCPIdentity_Cases(t *testing.T) {
 }
 
 func TestMCPIdentity_UnknownKidIsRefetched(t *testing.T) {
-	f, is, now := newIdentityFixture(t, false)
+	f, is, now := newIdentityFixture(t)
 	if r := f.mcpIdentity(t, is.Identity("viewer"), listWeeksCall); r["isError"] == true {
 		t.Fatalf("first call: %v", toolText(r))
 	}
@@ -142,19 +142,14 @@ func TestMCPIdentity_UnknownKidIsRefetched(t *testing.T) {
 }
 
 func TestMCPIdentity_HeaderMissing(t *testing.T) {
-	// REQUIRE_IDENTITY=false: legacy behaviour, logged as "no identity".
-	f, _, _ := newIdentityFixture(t, false)
-	if r := f.mcpIdentity(t, "", listWeeksCall); r["isError"] == true {
-		t.Fatalf("legacy call refused: %v", toolText(r))
-	}
-	if !strings.Contains(f.logs.String(), `"identity":"no identity"`) {
-		t.Fatalf("not logged as no identity: %s", f.logs.String())
-	}
-	// REQUIRE_IDENTITY=true: refused as a tool result; tools/list stays open.
-	g, is, _ := newIdentityFixture(t, true)
+	// Always refused as a tool result; tools/list stays open.
+	g, is, _ := newIdentityFixture(t)
 	r := g.mcpIdentity(t, "", listWeeksCall)
 	if r["isError"] != true || toolText(r) != mcpNoIdentity {
 		t.Fatalf("missing identity = %v", r)
+	}
+	if !strings.Contains(g.logs.String(), `"decision":"refused: identity required"`) {
+		t.Fatalf("refusal not logged: %s", g.logs.String())
 	}
 	if r := g.mcpIdentity(t, "", rpc(6, "tools/list", "")); len(r["tools"].([]any)) != 7 {
 		t.Fatalf("tools/list filtered: %v", r)
@@ -168,7 +163,7 @@ func TestMCPIdentity_HeaderMissing(t *testing.T) {
 }
 
 func TestMCPIdentity_BearerStillRequired(t *testing.T) {
-	f, is, _ := newIdentityFixture(t, true)
+	f, is, _ := newIdentityFixture(t)
 	req, _ := http.NewRequest(http.MethodPost, f.srv.URL+"/mcp", strings.NewReader(listWeeksCall))
 	req.Header.Set("X-Zer0-Identity", is.Identity("admin"))
 	res, err := http.DefaultClient.Do(req)
@@ -178,5 +173,30 @@ func TestMCPIdentity_BearerStillRequired(t *testing.T) {
 	res.Body.Close()
 	if res.StatusCode != 401 {
 		t.Fatalf("identity without the bearer token: %d, want 401", res.StatusCode)
+	}
+}
+
+// Without a Zer0 issuer to verify against, every tool call is refused, even
+// one carrying an identity (cloud0 serve never starts like this).
+func TestMCPIdentity_NoIssuerRefusesEverything(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, testenv.TempDB(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cfg := testConfig(t)
+	cfg.MCPTokens = []string{"tok"}
+	now := phase1Now
+	f := newFixtureOn(t, st, cfg, &fakeSource{rows: phase1Rows}, &now)
+	is := zer0test.New(t)
+	if r := f.mcpIdentity(t, "", listWeeksCall); r["isError"] != true || toolText(r) != mcpNoIdentity {
+		t.Fatalf("no identity: %v", r)
+	}
+	if r := f.mcpIdentity(t, is.Identity("admin"), listWeeksCall); r["isError"] != true || toolText(r) != mcpNoIssuer {
+		t.Fatalf("identity: %v", r)
 	}
 }

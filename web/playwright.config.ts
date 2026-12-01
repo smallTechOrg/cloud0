@@ -3,6 +3,7 @@ import { config as loadDotEnv } from 'dotenv';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { E2E_ZER0_ENV, e2eSessionCookie } from './e2e/session';
 
 // Variables come from the repo-root .env (never overriding the process env).
 loadDotEnv({ path: path.resolve(import.meta.dirname, '..', '.env'), override: false, quiet: true });
@@ -26,6 +27,8 @@ export default defineConfig({
   globalTeardown: './e2e/global-teardown.ts',
   use: {
     baseURL,
+    // Signed in through (a stand-in for) Zer0: the only way into cloud0.
+    storageState: { cookies: [e2eSessionCookie('127.0.0.1')], origins: [] },
     trace: 'retain-on-failure',
     ...devices['Desktop Chrome'],
   },
@@ -40,6 +43,8 @@ export default defineConfig({
       ...process.env,
       CLOUD0_PORT: String(port),
       CLOUD0_DB_PATH: dbPath,
+      CLOUD0_PUBLIC_URL: baseURL,
+      ...E2E_ZER0_ENV,
       // The journeys assert the original sheet's column order; production
       // deployments choose their own (dynamic when unset). Keep in sync with
       // costtable.SheetColumns / SheetVendors.

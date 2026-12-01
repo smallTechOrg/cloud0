@@ -29,7 +29,7 @@ Phase 2+ adds more read-only sources behind the same orchestrator (Cloud Monitor
 | Summary | `internal/summary` | `GET /summary`: runs independent health checks concurrently, each with its own timeout (a failing source → `unknown`, never a 500), and the pure evaluation of each check. |
 | Cloud Run health | `internal/runhealth` | Read-only Cloud Run Admin API client (v2 services, v1 global jobs list) that finds services and jobs that cannot run; a TTL cache in front. |
 | HTTP API | `internal/httpapi` | Router, response envelope, handlers per resource (`spec/api.md`). |
-| Web UI host | `internal/webui` | Embeds the built frontend: the public landing page at `/` (`index.html`) and the dashboard at `/app` (`app.html`, SPA fallback for `/app/*`); serves the committed placeholder when no frontend build is present. The sign-in gate (`internal/httpapi/auth.go`: Zer0 sign-in and/or the password) decides what is public. |
+| Web UI host | `internal/webui` | Embeds the built frontend: the public landing page at `/` (`index.html`) and the dashboard at `/app` (`app.html`, SPA fallback for `/app/*`); serves the committed placeholder when no frontend build is present. The sign-in gate (`internal/httpapi/auth.go`: Zer0 sign-in, the only way in) decides what is public. |
 | Test env | `internal/testenv` | Test-only helpers: load repo-root `.env` when vars are absent, skip-with-message when BigQuery vars are missing, temp SQLite DB per test. |
 | Frontend | `web/` | Next.js (TypeScript) app, `output: 'export'`, consumes `/api/v1` via a typed client; Playwright e2e. |
 
@@ -229,7 +229,6 @@ All variables are read by `internal/config`. `.env.example` lists exactly this t
 | `CLOUD0_BIND` | no | `127.0.0.1` | Bind address. The Dockerfile sets `0.0.0.0`. |
 | `CLOUD0_DB_PATH` | no | `./data/cloud0.db` | SQLite file; parent directory is created if missing. |
 | `CLOUD0_DATABASE_URL` | no (yes on Cloud Run) | unset | Postgres URL used instead of `CLOUD0_DB_PATH` (`postgres://user:password@host:5432/db?sslmode=require`). Secret: `Redacted()` reports set/unset. |
-| `CLOUD0_PASSWORD` | no (yes on Cloud Run unless Zer0 sign-in is configured) | unset | Password access (`spec/api.md → Password access`). With Zer0 sign-in on, only when `CLOUD0_LEGACY_LOGIN=true`. Secret. |
 | `CLOUD0_FIRST_WEEK` | no | `2026-W18` | First ISO week shown in the Cost table / covered by Refresh all. |
 | `CLOUD0_SETTLE_HOURS` | no | `48` | Hours after a week ends (Mon 00:00 UTC) before it is labelled `final`. |
 | `CLOUD0_PARTITION_MARGIN_DAYS` | no | `1` | Days added on each side of the usage window for the `_PARTITIONTIME` filter. |
@@ -244,14 +243,12 @@ All variables are read by `internal/config`. `.env.example` lists exactly this t
 | `CLOUD0_IAC_DIR` | no | `gcp/{project}` | Terraform root of a project; `{project}` is replaced. |
 | `CLOUD0_IAC_AUTOMERGE` | no | `true` | cloud0 squash-merges its own safe pull requests. |
 | `CLOUD0_JOBS_AUDIENCE` / `CLOUD0_JOBS_INVOKERS` | no | unset | OIDC audience(s) (comma-separated) and allowed service-account emails of `/api/jobs/*` (Cloud Scheduler: `spend-check`, `refresh`). |
-| `CLOUD0_MCP_TOKEN` | no | unset | Bearer token(s), comma-separated, for the read-only MCP endpoint `POST /mcp` used by the Zer0 master agent (see `spec/mcp.md`). Unset/empty = endpoint disabled (always 401). The route bypasses the password gate but never the token check. Secret: generate with `openssl rand -hex 32`. |
-| `CLOUD0_PUBLIC_URL` | no | unset | The address people open cloud0 at, e.g. `https://cloud0.example.com` (absolute http(s) URL, no query or fragment; a trailing `/` is dropped). MCP results link to the dashboard with it (`url`); unset = results carry no link. The deploy reads it from the `CLOUD0_PUBLIC_URL` repository secret (the repo is public). |
-| `CLOUD0_ZER0_ISSUER` | no | unset | Zer0's `iss` (https; http only for localhost). With `CLOUD0_ZER0_TENANT`: `X-Zer0-Identity` on `/mcp` is verified (`spec/mcp.md → Identity`). Startup error if set without the tenant. |
-| `CLOUD0_ZER0_TENANT` | with the issuer | unset | Tenant slug (`[a-z0-9][a-z0-9-]{1,30}`) this deployment serves; other tenants are refused. |
-| `CLOUD0_ZER0_CLIENT_ID` | no | unset | OIDC client id in Zer0 (normally `cloud0`). With the secret, issuer, tenant and `CLOUD0_PUBLIC_URL` (all required together, else a startup error): Zer0 sign-in (`spec/api.md → Access`). |
-| `CLOUD0_ZER0_CLIENT_SECRET` | with the client id | unset | OIDC client secret (client_secret_basic); also the key that signs cloud0's own session cookies. Secret: `Redacted()` reports set/unset. |
-| `CLOUD0_REQUIRE_IDENTITY` | no | `false` | `true`: MCP tool calls without a valid `X-Zer0-Identity` are refused. Needs the issuer. |
-| `CLOUD0_LEGACY_LOGIN` | no | `false` | With Zer0 sign-in on, `true` keeps `CLOUD0_PASSWORD` as a break-glass sign-in (admin). Needs `CLOUD0_PASSWORD`. |
+| `CLOUD0_MCP_TOKEN` | no | unset | Bearer token(s), comma-separated, for the read-only MCP endpoint `POST /mcp` used by the Zer0 master agent (see `spec/mcp.md`). Unset/empty = endpoint disabled (always 401). The route bypasses the sign-in gate but never the token check; every tool call also needs a valid `X-Zer0-Identity`. Secret: generate with `openssl rand -hex 32`. |
+| `CLOUD0_PUBLIC_URL` | yes (serve) | unset | The address people open cloud0 at, e.g. `https://cloud0.example.com` (absolute http(s) URL, no query or fragment; a trailing `/` is dropped). The Zer0 redirect URI is `CLOUD0_PUBLIC_URL/auth/zer0/callback`; MCP results link to the dashboard with it (`url`). The deploy reads it from the `CLOUD0_PUBLIC_URL` repository secret (the repo is public). |
+| `CLOUD0_ZER0_ISSUER` | yes (serve) | unset | Zer0's `iss` (https; http only for localhost): sign-in ID tokens and `X-Zer0-Identity` on `/mcp` are verified against it (`spec/mcp.md → Identity`). `cloud0 serve` exits 2 unless all four `CLOUD0_ZER0_*` and `CLOUD0_PUBLIC_URL` are set (`migrate` needs none). |
+| `CLOUD0_ZER0_TENANT` | yes (serve) | unset | Tenant slug (`[a-z0-9][a-z0-9-]{1,30}`) this deployment serves; other tenants are refused. |
+| `CLOUD0_ZER0_CLIENT_ID` | yes (serve) | unset | OIDC client id in Zer0 (normally `cloud0`) for Zer0 sign-in, the only way in (`spec/api.md → Access`). |
+| `CLOUD0_ZER0_CLIENT_SECRET` | yes (serve) | unset | OIDC client secret (client_secret_basic); also the key that signs cloud0's own session cookies. Secret: `Redacted()` reports set/unset. |
 | `CLOUD0_SMOKE_WEEK` | no (tests only) | `2026-W42` | A known complete, non-empty week used by the smoke and e2e tests. |
 | `CLOUD0_E2E_PORT` | no (tests only) | `8097` | Port Playwright starts the binary on (so e2e never collides with a running dev server on `CLOUD0_PORT`). The Go live tests use an OS-assigned free port instead. |
 

@@ -11,16 +11,13 @@ import (
 	"github.com/smallTechOrg/cloud0/internal/zer0"
 )
 
-// Who may do what (spec/api.md → Access). Two ways in, both optional:
-//
-//   - Zer0 sign-in (auth_zer0.go), when CLOUD0_ZER0_ISSUER, _CLIENT_ID,
-//     _CLIENT_SECRET and _TENANT are set: "Sign in with Google" through Zer0,
-//     then cloud0's own session cookie carrying the person's cloud0 role
-//     (viewer < editor < admin) from Zer0.
-//   - The shared password (password.go): alone when Zer0 sign-in is off, else
-//     only with CLOUD0_LEGACY_LOGIN=true. A password session is admin.
-//
-// With neither, there is no gate (local use) and everyone is admin.
+// Who may do what (spec/api.md → Access). There is one way in: "Sign in with
+// Google" through Zer0 (auth_zer0.go), then cloud0's own session cookie
+// carrying the person's cloud0 role (viewer < editor < admin) from Zer0.
+// cloud0 serve refuses to start without the Zer0 settings; a handler built
+// without them lets nobody in. Service callers authenticate on their own
+// paths: Cloud Scheduler on /api/jobs/* (Google OIDC, jobs.go) and Zer0 on
+// /mcp (bearer token plus X-Zer0-Identity, mcp.go).
 
 const (
 	authPrefix      = "/auth/"
@@ -28,11 +25,13 @@ const (
 	zer0StartPath   = "/auth/zer0/login"
 	zer0CallbackURL = "/auth/zer0/callback"
 	sessionPath     = apiPrefix + "/session"
+	// appPath is where the dashboard lives; / is the public landing page.
+	appPath = "/app"
 )
 
 // principal is who a request is from.
 type principal struct {
-	Method string // "zer0", "password" or "none" (no gate)
+	Method string // "zer0"
 	Sub    string
 	Email  string
 	Name   string
@@ -76,43 +75,53 @@ func requiredRole(r *http.Request) string {
 	return zer0.RoleEditor
 }
 
-// authGate puts everything except the public paths behind a session.
+// authGate puts everything except the public paths behind a Zer0 session.
 type authGate struct {
-	pw  *passwordGate // nil = password sign-in off
-	web *zer0Web      // nil = Zer0 sign-in off
+	web *zer0Web // nil = Zer0 sign-in not configured: nobody signs in
 }
+
+// testPrincipal, when set, is who every request is from on a handler built
+// without Zer0 sign-in. Only this package's tests set it (TestMain),
+// so handler tests need no Zer0 session; it is nil in every binary.
+var testPrincipal *principal
 
 // identify returns the session's principal, or nil.
 func (g *authGate) identify(r *http.Request) *principal {
 	if g.web != nil {
-		if p := g.web.session(r); p != nil {
-			return p
-		}
+		return g.web.session(r)
 	}
-	if g.pw != nil && g.pw.validSession(r) {
-		return &principal{Method: "password", Role: zer0.RoleAdmin}
-	}
-	return nil
+	return testPrincipal
 }
 
 func isAuthPath(p string) bool {
 	return p == logoutPath || p == zer0StartPath || p == zer0CallbackURL
 }
 
+// public is what needs no session: the landing page at / (index.html, its
+// RSC payloads index.txt and the root-level __next.*.txt files), the sign-in
+// page (login.html, login.txt, login/*), the static assets, the icon and
+// robots.txt. The app itself (/app) and everything else stay gated.
+func public(r *http.Request) bool {
+	p := r.URL.Path
+	if path.Clean(p) != p {
+		return false // "/_next/../app" and the like: the mux redirects to the clean path first
+	}
+	switch p {
+	case "/", "/index.html", "/index.txt", "/login", "/login.html", "/login.txt", "/robots.txt", "/favicon.ico", "/icon.svg":
+		return true
+	}
+	if strings.HasPrefix(p, "/__next.") && !strings.Contains(p[1:], "/") {
+		return true
+	}
+	return strings.HasPrefix(p, "/login/") || strings.HasPrefix(p, "/_next/")
+}
+
+// isJobPath reports whether p is under /api/jobs/ (handled by jobs.go, which
+// verifies a Google OIDC ID token instead of a sign-in session).
+func isJobPath(p string) bool { return strings.HasPrefix(path.Clean(p), jobsPrefix+"/") }
+
 func (g *authGate) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == apiPrefix+"/login" {
-			if g.pw == nil { // password sign-in off: an unknown path, as without any gate
-				next.ServeHTTP(w, r)
-				return
-			}
-			if r.Method != http.MethodPost {
-				writeError(w, r, nil, ErrMethodNotAllowed())
-				return
-			}
-			g.pw.handleLogin(w, r)
-			return
-		}
 		who := g.identify(r)
 		// A signed-in browser opening the landing page goes straight to the app.
 		if r.URL.Path == "/" && (r.Method == http.MethodGet || r.Method == http.MethodHead) && who != nil {
@@ -128,13 +137,10 @@ func (g *authGate) wrap(next http.Handler) http.Handler {
 			next.ServeHTTP(w, withPrincipal(r, who))
 			return
 		}
-		if who == nil && g.pw != nil && g.pw.basicOK(r) {
-			who = &principal{Method: "password", Role: zer0.RoleAdmin}
-		}
 		if who == nil {
 			if strings.HasPrefix(r.URL.Path, "/api/") {
 				e := &APIError{Status: http.StatusUnauthorized, Code: "unauthorized", Message: "Sign in to cloud0 first."}
-				writeError(w, r, nil, e.WithHint(g.signInHint()))
+				writeError(w, r, nil, e.WithHint("Open cloud0 in a browser and sign in with Google."))
 				return
 			}
 			http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusSeeOther)
@@ -150,28 +156,18 @@ func (g *authGate) wrap(next http.Handler) http.Handler {
 	})
 }
 
-func (g *authGate) signInHint() string {
-	switch {
-	case g.web != nil && g.pw != nil:
-		return "Open cloud0 in a browser and sign in with Google, or send the break-glass password with HTTP Basic auth and no username (curl -u :PASSWORD)."
-	case g.web != nil:
-		return "Open cloud0 in a browser and sign in with Google."
-	}
-	return "Open cloud0 in a browser and enter the password, or send it with HTTP Basic auth and no username (curl -u :PASSWORD)."
-}
-
 // SessionResponse is the body of GET /api/v1/session.
 type SessionResponse struct {
-	// SignIn lists the ways in this server offers.
+	// SignIn lists the ways in this server offers: only "Sign in with
+	// Google" through Zer0, true on every server that is serving.
 	SignIn struct {
-		Zer0     bool `json:"zer0"`
-		Password bool `json:"password"`
+		Zer0 bool `json:"zer0"`
 	} `json:"sign_in"`
 	SignedIn bool         `json:"signed_in"`
 	User     *SessionUser `json:"user"`
 }
 
-// SessionUser is the signed-in person ("none" = no gate on this server).
+// SessionUser is the signed-in person.
 type SessionUser struct {
 	Method string `json:"method"`
 	Email  string `json:"email,omitempty"`
@@ -185,12 +181,7 @@ type SessionUser struct {
 func (d Deps) handleSession(w http.ResponseWriter, r *http.Request) *APIError {
 	var out SessionResponse
 	out.SignIn.Zer0 = d.Config.Zer0WebConfigured()
-	out.SignIn.Password = d.Config.PasswordLogin()
-	p := principalFrom(r.Context())
-	if p == nil && !out.SignIn.Zer0 && !out.SignIn.Password {
-		p = &principal{Method: "none", Role: zer0.RoleAdmin}
-	}
-	if p != nil {
+	if p := principalFrom(r.Context()); p != nil {
 		out.SignedIn = true
 		out.User = &SessionUser{Method: p.Method, Email: p.Email, Name: p.Name, Tenant: p.Tenant, Role: p.Role}
 	}
@@ -199,14 +190,12 @@ func (d Deps) handleSession(w http.ResponseWriter, r *http.Request) *APIError {
 	return nil
 }
 
-// handleLogout ends cloud0's own session (whichever kind) and goes to the
+// handleLogout ends cloud0's own session and goes to the
 // landing page. Zer0's session is untouched: "sign out everywhere" is Zer0's
 // /logout.
 func (d Deps) handleLogout(w http.ResponseWriter, r *http.Request) *APIError {
-	for _, name := range []string{sessionCookie, userCookie} {
-		http.SetCookie(w, &http.Cookie{Name: name, Value: "", Path: "/", MaxAge: -1, Expires: time.Unix(0, 0),
-			HttpOnly: true, Secure: secureRequest(r), SameSite: http.SameSiteLaxMode})
-	}
+	http.SetCookie(w, &http.Cookie{Name: userCookie, Value: "", Path: "/", MaxAge: -1, Expires: time.Unix(0, 0),
+		HttpOnly: true, Secure: secureRequest(r), SameSite: http.SameSiteLaxMode})
 	if p := principalFrom(r.Context()); p != nil && p.Method == "zer0" {
 		d.Logger.Info("zer0 sign-out", "sub", p.Sub, "tenant", p.Tenant)
 	}

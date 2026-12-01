@@ -17,12 +17,14 @@ import (
 	"github.com/smallTechOrg/cloud0/internal/store"
 	"github.com/smallTechOrg/cloud0/internal/testenv"
 	"github.com/smallTechOrg/cloud0/internal/webui"
+	"github.com/smallTechOrg/cloud0/internal/zer0"
+	"github.com/smallTechOrg/cloud0/internal/zer0/zer0test"
 )
 
-// ---- password gate: public vs private paths ---------------------------------
+// ---- sign-in gate: public vs private paths ---------------------------------
 
-func TestPasswordGate_LandingPageAndItsFilesArePublic(t *testing.T) {
-	h := gateAt(testPassword, gateNow)
+func TestGate_LandingPageAndItsFilesArePublic(t *testing.T) {
+	h := gateAt(gateNow)
 	for _, p := range []string{"/", "/index.html", "/index.txt", "/__next.__PAGE__.txt", "/__next._tree.txt", "/__next._full.txt",
 		"/robots.txt", "/favicon.ico", "/icon.svg", "/login", "/login.txt", "/_next/static/chunks/app.js"} {
 		if rec := serve(h, httptest.NewRequest(http.MethodGet, p, nil)); rec.Code != http.StatusTeapot {
@@ -31,8 +33,8 @@ func TestPasswordGate_LandingPageAndItsFilesArePublic(t *testing.T) {
 	}
 }
 
-func TestPasswordGate_TheAppAndEverythingElseStayPrivate(t *testing.T) {
-	h := gateAt(testPassword, gateNow)
+func TestGate_TheAppAndEverythingElseStayPrivate(t *testing.T) {
+	h := gateAt(gateNow)
 	for _, p := range []string{"/app", "/app.html", "/app.txt", "/app/", "/app/__next.app.__PAGE__.txt", "/alerts", "/404.html",
 		"/_not-found", "/some/page", "/_next/../app", "/login/../app", "/__next.x/../app.html", "/index.html/../app"} {
 		rec := serve(h, httptest.NewRequest(http.MethodGet, p, nil))
@@ -43,13 +45,12 @@ func TestPasswordGate_TheAppAndEverythingElseStayPrivate(t *testing.T) {
 }
 
 // Every registered /api/v1 route except the public ones (login, POST
-// access-requests, GET session) still answers 401 without the password, whatever the method.
-func TestPasswordGate_EveryAPIRouteStillNeedsThePassword(t *testing.T) {
+// access-requests, GET session) still answers 401 without a session, whatever the method.
+func TestGate_EveryAPIRouteStillNeedsASession(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	mux := http.NewServeMux()
 	rt := registerRoutes(mux, Deps{Logger: logger})
-	g := newPasswordGate(testPassword, func() time.Time { return gateNow })
-	g.failDelay = 0
+	g := &authGate{web: gateWeb(zer0test.ClientSecret, gateNow)}
 	h := g.wrap(mux)
 	gets := 0
 	for pattern, methods := range rt.methods {
@@ -69,23 +70,23 @@ func TestPasswordGate_EveryAPIRouteStillNeedsThePassword(t *testing.T) {
 			}
 			rec := serve(h, httptest.NewRequest(m, p, strings.NewReader(`{}`)))
 			if rec.Code != http.StatusUnauthorized {
-				t.Errorf("%s %s without a password = %d, want 401", m, p, rec.Code)
+				t.Errorf("%s %s without a session = %d, want 401", m, p, rec.Code)
 			}
 		}
 	}
 	if gets < 30 {
 		t.Fatalf("only %d GET routes checked; the route table was not enumerated", gets)
 	}
-	// Basic auth for scripts still works on them.
+	// An admin's Zer0 session gets through.
 	req := httptest.NewRequest(http.MethodGet, accessRequestsPath, nil)
-	req.SetBasicAuth("", testPassword)
+	req.AddCookie(sessionCookie(zer0.RoleAdmin))
 	if rec := serve(g.wrap(passThrough), req); rec.Code != http.StatusTeapot {
-		t.Errorf("GET %s with Basic auth = %d, want it let through", accessRequestsPath, rec.Code)
+		t.Errorf("GET %s with an admin session = %d, want it let through", accessRequestsPath, rec.Code)
 	}
 }
 
-func TestPasswordGate_OnlyPOSTAccessRequestsIsPublic(t *testing.T) {
-	h := gateAt(testPassword, gateNow)
+func TestGate_OnlyPOSTAccessRequestsIsPublic(t *testing.T) {
+	h := gateAt(gateNow)
 	if rec := serve(h, httptest.NewRequest(http.MethodPost, accessRequestsPath, strings.NewReader(`{}`))); rec.Code != http.StatusTeapot {
 		t.Errorf("POST %s = %d, want it let through without a session", accessRequestsPath, rec.Code)
 	}
@@ -102,9 +103,9 @@ func TestPasswordGate_OnlyPOSTAccessRequestsIsPublic(t *testing.T) {
 	}
 }
 
-func TestPasswordGate_SignedInLandingRedirectsToTheApp(t *testing.T) {
-	h := gateAt(testPassword, gateNow)
-	c := sessionFrom(t, login(t, h, testPassword))
+func TestGate_SignedInLandingRedirectsToTheApp(t *testing.T) {
+	h := gateAt(gateNow)
+	c := sessionCookie(zer0.RoleViewer)
 	for _, m := range []string{http.MethodGet, http.MethodHead} {
 		req := httptest.NewRequest(m, "/", nil)
 		req.AddCookie(c)
@@ -119,7 +120,7 @@ func TestPasswordGate_SignedInLandingRedirectsToTheApp(t *testing.T) {
 	}
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.AddCookie(c)
-	if rec := serve(gateAt(testPassword, gateNow.Add(sessionTTL+time.Second)), req); rec.Code != http.StatusTeapot {
+	if rec := serve(gateAt(gateNow.Add(userTTL+time.Second)), req); rec.Code != http.StatusTeapot {
 		t.Errorf("GET / with an expired session = %d, want the landing page", rec.Code)
 	}
 }
@@ -133,7 +134,7 @@ type arFixture struct {
 	now   time.Time
 }
 
-// newARFixture is the full handler with a password and a migrated database.
+// newARFixture is the full handler with Zer0 sign-in on and a migrated database.
 func newARFixture(t *testing.T) *arFixture {
 	t.Helper()
 	ctx := context.Background()
@@ -146,7 +147,9 @@ func newARFixture(t *testing.T) *arFixture {
 		t.Fatal(err)
 	}
 	cfg := testConfig(t)
-	cfg.Password = testPassword
+	g := gateConfig(zer0test.ClientSecret)
+	cfg.Zer0Issuer, cfg.Zer0Tenant, cfg.Zer0ClientID, cfg.Zer0ClientSecret, cfg.PublicURL =
+		g.Zer0Issuer, g.Zer0Tenant, g.Zer0ClientID, g.Zer0ClientSecret, g.PublicURL
 	f := &arFixture{store: st, logs: &bytes.Buffer{}, now: gateNow}
 	f.h = NewHandler(Deps{
 		Config: cfg, Store: st, Logger: logging.NewWriter(f.logs, "info"), Version: "test",
@@ -337,7 +340,7 @@ func TestAccessRequests_DailyCapAcrossAllSenders(t *testing.T) {
 
 // ---- GET / PATCH /api/v1/access-requests ------------------------------------
 
-func TestAccessRequests_ListAndPatchNeedThePasswordAndWork(t *testing.T) {
+func TestAccessRequests_ListAndPatchNeedAnAdminAndWork(t *testing.T) {
 	f := newARFixture(t)
 	for i := 0; i < 3; i++ {
 		f.now = gateNow.Add(time.Duration(i) * time.Minute)
@@ -347,10 +350,10 @@ func TestAccessRequests_ListAndPatchNeedThePasswordAndWork(t *testing.T) {
 	}
 	// Unauthenticated: 401, nothing leaks.
 	if rec := serve(f.h, httptest.NewRequest(http.MethodGet, accessRequestsPath, nil)); rec.Code != http.StatusUnauthorized || strings.Contains(rec.Body.String(), "example.com") {
-		t.Fatalf("GET without password = %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("GET without a session = %d %s", rec.Code, rec.Body.String())
 	}
 	if rec := serve(f.h, httptest.NewRequest(http.MethodPatch, accessRequestsPath+"/1", strings.NewReader(`{"status":"approved"}`))); rec.Code != http.StatusUnauthorized {
-		t.Fatalf("PATCH without password = %d", rec.Code)
+		t.Fatalf("PATCH without a session = %d", rec.Code)
 	}
 
 	authed := func(method, target, body string) *httptest.ResponseRecorder {
@@ -359,7 +362,7 @@ func TestAccessRequests_ListAndPatchNeedThePasswordAndWork(t *testing.T) {
 			rd = strings.NewReader(body)
 		}
 		req := httptest.NewRequest(method, target, rd)
-		req.SetBasicAuth("", testPassword)
+		req.AddCookie(sessionCookie(zer0.RoleAdmin))
 		return serve(f.h, req)
 	}
 	type listResp struct {

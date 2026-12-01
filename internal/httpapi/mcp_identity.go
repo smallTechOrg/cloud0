@@ -12,11 +12,12 @@ import (
 // keeps sending the bearer token (service authentication) and adds
 // X-Zer0-Identity, a JWT naming the person asking and their cloud0 roles.
 //
-//   - With the header: always verified (signature from Zer0's JWKS, iss,
-//     aud = cloud0, exp/iat with 60 s skew, typ, tenant = CLOUD0_ZER0_TENANT)
-//     and the tool's role enforced (every tool is a read: viewer+).
-//   - Without it: refused when CLOUD0_REQUIRE_IDENTITY=true; otherwise the
-//     call runs as before and is logged as "no identity".
+//   - Every tools/call must carry it: verified (signature from Zer0's JWKS,
+//     iss, aud = cloud0, exp/iat with 60 s skew, typ, tenant =
+//     CLOUD0_ZER0_TENANT) and the tool's role enforced (every tool is a
+//     read: viewer+).
+//   - Without it, or with no Zer0 issuer to verify against, the call is
+//     refused.
 //
 // A refusal is a tool result with isError and a plain reason, never a
 // JSON-RPC error. tools/list, initialize and ping are not filtered. The token
@@ -28,6 +29,7 @@ const (
 	mcpBadIdentity   = "Your Zer0 identity could not be verified, so cloud0 refused the call. Try again; if it keeps failing, tell a Zer0 admin."
 	mcpOtherTenant   = "You don't have access to cloud0 in this organisation. Ask a Zer0 admin."
 	mcpIssuerOffline = "cloud0 could not check your Zer0 identity right now (Zer0's signing keys did not load). Try again shortly."
+	mcpNoIssuer      = "cloud0 cannot check Zer0 identities: CLOUD0_ZER0_ISSUER and CLOUD0_ZER0_TENANT are not set. Tell a cloud0 admin."
 )
 
 // mcpIdentity returns "" when the call may run, else the refusal shown to
@@ -39,18 +41,13 @@ func (d Deps) mcpIdentity(r *http.Request, tool *mcpTool) string {
 	}
 	raw := strings.TrimSpace(r.Header.Get(zer0.IdentityHeader))
 	if raw == "" {
-		if d.Config.RequireIdentity {
-			d.Logger.Info("mcp identity", "tool", tool.name, "identity", "none", "decision", "refused: identity required")
-			return mcpNoIdentity
-		}
-		d.Logger.Info("mcp identity", "tool", tool.name, "identity", "no identity", "decision", "allowed (legacy)")
-		return ""
+		d.Logger.Info("mcp identity", "tool", tool.name, "identity", "none", "decision", "refused: identity required")
+		return mcpNoIdentity
 	}
 	if d.Zer0 == nil {
-		// Zer0 is sending identities before this deployment knows its issuer:
-		// nothing to verify against (RequireIdentity cannot be on here).
-		d.Logger.Warn("mcp identity", "tool", tool.name, "identity", "ignored: CLOUD0_ZER0_ISSUER/TENANT unset", "decision", "allowed (legacy)")
-		return ""
+		// Nothing to verify against (cloud0 serve never starts like this).
+		d.Logger.Warn("mcp identity", "tool", tool.name, "decision", "refused: CLOUD0_ZER0_ISSUER/TENANT unset")
+		return mcpNoIssuer
 	}
 	id, err := d.Zer0.VerifyIdentity(r.Context(), raw)
 	if err != nil {
