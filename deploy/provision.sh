@@ -2,7 +2,7 @@
 # One-time, idempotent (check-then-create) setup of everything .github/workflows/deploy-cloudrun.yml needs. It never
 # deploys: the first deploy is the next push (or Actions -> deploy-cloud-run -> "Run workflow").
 # Run from the repo root as a project owner (gcloud auth login) with gh logged in to the repo:
-#   bash deploy/provision.sh [--github-app-key /path/to/github-app-private-key.pem] [--labels-key /path/to/key.json]
+#   bash deploy/provision.sh [--github-app-key /path/to/github-app-private-key.pem]
 #
 # Creates: the Artifact Registry repo `cloud0`; on the shared Cloud SQL instance ai-agent-db (Postgres 17, private
 # IP) the user cloud0_app and the database cloud0 it owns, whose connection URL becomes the Secret Manager secret
@@ -31,8 +31,9 @@
 # --github-app-key stores the private key of the GitHub App installed on the Terraform infra repo in Secret Manager
 # (cloud0-github-app-key); the deploy mounts it as CLOUD0_GITHUB_APP_KEY_FILE so Apply can open pull requests there.
 # cloud0 never writes alerting config to GCP; without the key the Alerts and Budgets tabs are read-only.
-# --labels-key does the same for the labels-writer key (cloud0-labels-key): the Attribution tab can then write
-# product/env labels to GCP resources; without it only cloud0 rules, exports and gcloud/Terraform output are offered.
+# Labels writer (Attribution tab writes product/env labels to GCP resources): keyless. When the cloud0-labels account
+# exists (infra/terraform/labels.tf, or README -> Assign products and labels), cloud0-reader is granted
+# roles/iam.serviceAccountTokenCreator on it and the deploy sets CLOUD0_LABELS_IMPERSONATE. No key is created or stored.
 set -euo pipefail
 
 GH_REPO="${GH_REPO:-smallTechOrg/cloud0}"
@@ -41,7 +42,7 @@ AR_REPO=cloud0
 WIF_POOL=github
 WIF_PROVIDER=cloud0-github
 GITHUB_APP_SECRET=cloud0-github-app-key
-LABELS_SECRET=cloud0-labels-key
+LABELS_SA_ID=cloud0-labels
 DATABASE_URL_SECRET=cloud0-database-url
 ZER0_CLIENT_SECRET_SECRET=cloud0-zer0-client-secret
 MCP_TOKEN_SECRET=cloud0-mcp-token
@@ -53,12 +54,11 @@ DBINIT_JOB=cloud0-dbinit
 DEPLOY_REFS="${DEPLOY_REFS:-refs/heads/main refs/heads/feature/cloud0-20261026-1851-v0.1}"
 
 GITHUB_APP_KEY=""
-LABELS_KEY=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --github-app-key) shift; GITHUB_APP_KEY="${1:-}"; [ -f "$GITHUB_APP_KEY" ] || { echo "--github-app-key needs an existing PEM file" >&2; exit 2; } ;;
-    --labels-key) shift; LABELS_KEY="${1:-}"; [ -f "$LABELS_KEY" ] || { echo "--labels-key needs an existing key file" >&2; exit 2; } ;;
-    *) echo "usage: $0 [--github-app-key <path>] [--labels-key <path>]" >&2; exit 2 ;;
+    --labels-key) echo "--labels-key was removed: the labels writer is impersonated (no key). See README -> Assign products and labels." >&2; exit 2 ;;
+    *) echo "usage: $0 [--github-app-key <path>]" >&2; exit 2 ;;
   esac
   shift
 done
@@ -242,23 +242,14 @@ if [ -n "$GITHUB_APP_KEY" ]; then
   granted "cloud0-reader: roles/secretmanager.secretAccessor on $GITHUB_APP_SECRET"
 fi
 
-if [ -n "$LABELS_KEY" ]; then
-  echo "== Labels-writer key (Secret Manager)"
-  if gcloud secrets describe "$LABELS_SECRET" "${G[@]}" >/dev/null 2>&1; then
-    exists "secret $LABELS_SECRET"
-  else
-    gcloud secrets create "$LABELS_SECRET" --replication-policy automatic "${G[@]}" >/dev/null
-    created "secret $LABELS_SECRET"
-  fi
-  if [ -n "$(gcloud secrets versions list "$LABELS_SECRET" --filter=state=ENABLED --limit=1 --format='value(name)' "${G[@]}")" ]; then
-    exists "an enabled version of $LABELS_SECRET (rotate with: gcloud secrets versions add $LABELS_SECRET --data-file=-)"
-  else
-    gcloud secrets versions add "$LABELS_SECRET" --data-file=- "${G[@]}" < "$LABELS_KEY" >/dev/null
-    created "version of $LABELS_SECRET"
-  fi
-  retry gcloud secrets add-iam-policy-binding "$LABELS_SECRET" --member "serviceAccount:$RUN_SA" \
-    --role roles/secretmanager.secretAccessor "${G[@]}"
-  granted "cloud0-reader: roles/secretmanager.secretAccessor on $LABELS_SECRET"
+echo "== Labels writer (keyless impersonation)"
+LABELS_SA="${LABELS_SA_ID}@${PROJECT}.iam.gserviceaccount.com"
+if gcloud iam service-accounts describe "$LABELS_SA" "${G[@]}" >/dev/null 2>&1; then
+  retry gcloud iam service-accounts add-iam-policy-binding "$LABELS_SA" --member "serviceAccount:$RUN_SA" \
+    --role roles/iam.serviceAccountTokenCreator "${G[@]}"
+  granted "cloud0-reader: roles/iam.serviceAccountTokenCreator on $LABELS_SA_ID (CLOUD0_LABELS_IMPERSONATE)"
+else
+  echo "SKIP    no $LABELS_SA_ID account: GCP label writes stay off (README -> Assign products and labels)."
 fi
 
 echo "== GitHub repository secrets ($GH_REPO)"

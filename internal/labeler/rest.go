@@ -9,13 +9,22 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
 	"golang.org/x/oauth2/google"
+	"google.golang.org/api/impersonate"
+	"google.golang.org/api/option"
 )
 
-// EnvCredentials is the path of the labels-writer service-account key.
+// EnvImpersonate is the email of the labels-writer service account to impersonate (recommended). The process's
+// own Application Default Credentials (on Cloud Run: cloud0-reader) mint short-lived tokens for it through the IAM
+// Credentials API, which needs roles/iam.serviceAccountTokenCreator on that account. No key file exists anywhere.
+const EnvImpersonate = "CLOUD0_LABELS_IMPERSONATE"
+
+// EnvCredentials is the path of a labels-writer service-account key. Local development only; EnvImpersonate wins
+// when both are set.
 const EnvCredentials = "CLOUD0_LABELS_CREDENTIALS"
 
 const (
@@ -30,7 +39,68 @@ type REST struct {
 	base map[string]string // overridable per API for tests
 }
 
-// NewREST builds a client from a service-account key file.
+// AuthMode says how the labels writer authenticates.
+type AuthMode string
+
+const (
+	AuthNone        AuthMode = ""            // label writes are off
+	AuthImpersonate AuthMode = "impersonate" // EnvImpersonate: keyless, short-lived tokens
+	AuthKeyFile     AuthMode = "key_file"    // EnvCredentials: a service-account key (local dev)
+)
+
+// Config is the labels writer's auth configuration. It never holds credential material, only an account email or
+// a file path, so it is safe to log.
+type Config struct {
+	Mode        AuthMode
+	Impersonate string // service-account email (AuthImpersonate)
+	KeyPath     string // key file path (AuthKeyFile)
+}
+
+// saEmail matches a service-account email: <account>@<project>.iam.gserviceaccount.com (user-managed) or a
+// Google-managed one such as <project>@appspot.gserviceaccount.com.
+var saEmail = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{4,62}@[a-z0-9][a-z0-9.:-]*\.gserviceaccount\.com$`)
+
+// ConfigFromEnv picks the auth mode from the environment (getenv is os.Getenv outside tests).
+// EnvImpersonate wins over EnvCredentials. Neither set = AuthNone (no error).
+func ConfigFromEnv(getenv func(string) string) (Config, error) {
+	if email := strings.TrimSpace(getenv(EnvImpersonate)); email != "" {
+		if !saEmail.MatchString(email) {
+			return Config{}, fmt.Errorf("%s must be a service-account email (name@project.iam.gserviceaccount.com)", EnvImpersonate)
+		}
+		return Config{Mode: AuthImpersonate, Impersonate: email}, nil
+	}
+	if path := strings.TrimSpace(getenv(EnvCredentials)); path != "" {
+		return Config{Mode: AuthKeyFile, KeyPath: path}, nil
+	}
+	return Config{Mode: AuthNone}, nil
+}
+
+// New builds a client for cfg. AuthNone is an error: callers check the mode first.
+func New(ctx context.Context, cfg Config) (*REST, error) {
+	switch cfg.Mode {
+	case AuthImpersonate:
+		return NewRESTImpersonated(ctx, cfg.Impersonate)
+	case AuthKeyFile:
+		return NewREST(ctx, cfg.KeyPath)
+	default:
+		return nil, fmt.Errorf("labels writer not configured: set %s", EnvImpersonate)
+	}
+}
+
+// NewRESTImpersonated builds a client that impersonates target on top of the process's Application Default
+// Credentials. Tokens are minted lazily (first request) and refreshed before they expire.
+func NewRESTImpersonated(ctx context.Context, target string, opts ...option.ClientOption) (*REST, error) {
+	ts, err := impersonate.CredentialsTokenSource(ctx, impersonate.CredentialsConfig{
+		TargetPrincipal: target,
+		Scopes:          []string{scopeCloudPlatform},
+	}, opts...)
+	if err != nil {
+		return nil, fmt.Errorf("%s: impersonation setup: %w", EnvImpersonate, err)
+	}
+	return NewRESTWithClient(newTokenClient(ctx, ts)), nil
+}
+
+// NewREST builds a client from a service-account key file (local development; prefer NewRESTImpersonated).
 func NewREST(ctx context.Context, keyPath string) (*REST, error) {
 	raw, err := os.ReadFile(keyPath)
 	if err != nil {
@@ -38,10 +108,10 @@ func NewREST(ctx context.Context, keyPath string) (*REST, error) {
 	}
 	creds, err := google.CredentialsFromJSON(ctx, raw, scopeCloudPlatform)
 	if err != nil {
+		// The parse error never echoes key material.
 		return nil, fmt.Errorf("parse %s: %w", EnvCredentials, err)
 	}
-	hc := newAuthedClient(ctx, creds)
-	return NewRESTWithClient(hc), nil
+	return NewRESTWithClient(newTokenClient(ctx, creds.TokenSource)), nil
 }
 
 // NewRESTWithClient is for tests: any http.Client, default base URLs.

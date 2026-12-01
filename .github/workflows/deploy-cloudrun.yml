@@ -19,7 +19,8 @@
 # (CLOUD0_ZER0_CLIENT_SECRET); optional: cloud0-mcp-token (CLOUD0_MCP_TOKEN, bearer token(s) for the read-only MCP
 # endpoint /mcp used by Zer0; no enabled version = disabled; every tool call must also carry a valid X-Zer0-Identity).
 # Rotate with `gcloud secrets versions add <name> --data-file=-`; the next deploy picks up :latest (README -> Secrets).
-# Optional repository *variables* CLOUD0_IAC_BRANCH, CLOUD0_IAC_DIR and CLOUD0_IAC_AUTOMERGE override their defaults.
+# Optional repository *variables* CLOUD0_IAC_BRANCH, CLOUD0_IAC_DIR and CLOUD0_IAC_AUTOMERGE override their defaults;
+# CLOUD0_LABELS_IMPERSONATE overrides the labels-writer account cloud0-reader impersonates (default cloud0-labels@PROJECT).
 # The Cost table layout is not secret and comes from optional repository *variables* CLOUD0_COST_COLUMNS and
 # CLOUD0_VENDOR_COLUMNS (unset = columns follow the billing data; see .env.example for the syntax).
 #
@@ -186,14 +187,10 @@ jobs:
             echo "::notice::No cloud0-github-app-key secret: alert changes stay read-only (no pull requests on the infra repo)."
           fi
 
-          # Writing GCP labels from the Attribution tab needs the labels-writer key (a third, separate account);
-          # without it the tab still assigns products through cloud0 rules and shows gcloud/Terraform for labels.
-          if has_version cloud0-labels-key; then
-            echo "LABELS_SECRET=/secrets/labels/key.json=cloud0-labels-key:latest" >> "$GITHUB_ENV"
-            export CLOUD0_LABELS_CREDENTIALS=/secrets/labels/key.json
-          else
-            echo "::notice::No cloud0-labels-key secret: GCP label writes are off (cloud0 rules and exports still work)."
-          fi
+          # Writing GCP labels from the Attribution tab: cloud0-reader impersonates the least-privilege labels writer
+          # (roles/iam.serviceAccountTokenCreator on it, infra/terraform/labels.tf). No key, no mounted secret.
+          # The optional repository variable CLOUD0_LABELS_IMPERSONATE overrides the account.
+          export CLOUD0_LABELS_IMPERSONATE="${CLOUD0_LABELS_IMPERSONATE:-cloud0-labels@${PROJECT}.iam.gserviceaccount.com}"
 
           # YAML env file (not --set-env-vars): CLOUD0_GCP_PROJECTS holds commas. It replaces every variable each
           # deploy and is shared by the migrate job and the service. It holds no secrets (see RUNTIME_SECRETS).
@@ -203,7 +200,7 @@ jobs:
           import json, os, sys
           env = {k: os.environ[k] for k in ["CLOUD0_GCP_PROJECTS", "CLOUD0_BIGQUERY_PROJECT", "CLOUD0_BILLING_EXPORT_TABLE"]}
           env.update({k: os.environ[k] for k in ["CLOUD0_ZER0_ISSUER", "CLOUD0_ZER0_TENANT", "CLOUD0_ZER0_CLIENT_ID"]})
-          env.update({k: os.environ[k] for k in ["CLOUD0_BILLING_ACCOUNT_ID", "CLOUD0_OPENROUTER_API_KEY", "CLOUD0_LABELS_CREDENTIALS", "CLOUD0_COST_COLUMNS", "CLOUD0_VENDOR_COLUMNS",
+          env.update({k: os.environ[k] for k in ["CLOUD0_BILLING_ACCOUNT_ID", "CLOUD0_OPENROUTER_API_KEY", "CLOUD0_LABELS_IMPERSONATE", "CLOUD0_COST_COLUMNS", "CLOUD0_VENDOR_COLUMNS",
                                                  "CLOUD0_IAC_REPO", "CLOUD0_GITHUB_APP_ID", "CLOUD0_GITHUB_APP_INSTALLATION_ID", "CLOUD0_GITHUB_APP_KEY_FILE",
                                                  "CLOUD0_IAC_BRANCH", "CLOUD0_IAC_DIR", "CLOUD0_IAC_AUTOMERGE", "CLOUD0_JOBS_AUDIENCE", "CLOUD0_JOBS_INVOKERS", "CLOUD0_PUBLIC_URL"] if os.environ.get(k)})
           env.update(CLOUD0_LOG_LEVEL="info")
@@ -232,10 +229,10 @@ jobs:
         run: |
           set -euo pipefail
           # --set-secrets replaces every secret of the previous revision (env vars and mounted files), so the list
-          # below is the whole set: a retired secret (e.g. the old alerts-writer key) simply drops out.
+          # below is the whole set: a retired secret (e.g. the old alerts-writer key, or the labels key now that the labels
+          # writer is impersonated) simply drops out.
           SECRETS="$RUNTIME_SECRETS"
           if [ -n "${GITHUB_APP_SECRET:-}" ]; then SECRETS="${SECRETS},${GITHUB_APP_SECRET}"; fi
-          if [ -n "${LABELS_SECRET:-}" ]; then SECRETS="${SECRETS},${LABELS_SECRET}"; fi
           SECRET_FLAGS=(--set-secrets="$SECRETS")
 
           # Revisions are named after the commit; a re-run of the same commit (e.g. a drill) must not collide.

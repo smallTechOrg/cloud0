@@ -2,7 +2,8 @@
 # - the Cloud Run service and migrate job: deployed per commit by .github/workflows/deploy-cloudrun.yml
 #   (image tags change every deploy; Terraform would fight the workflow);
 # - Cloud SQL: the instance is shared, and the database user's password must never sit in Terraform state;
-# - service-account keys and secret *versions*: secrets are added out of band so they never enter state;
+# - secret *versions*: added out of band so they never enter state (no service-account keys exist at all: the
+#   labels writer is impersonated by the runtime account, see labels.tf);
 # - shared things (the Workload Identity pool, the deployer account): referenced, and only cloud0's own
 #   additive bindings on them are managed, so other repositories that use them are never affected.
 

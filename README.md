@@ -120,7 +120,8 @@ cp .env.example .env
 | `CLOUD0_IAC_AUTOMERGE` | no | `true` | `true`: cloud0 squash-merges its own pull requests when the checks pass and the plan is safe (section 10). `false`: a human merges them. |
 | `CLOUD0_JOBS_AUDIENCE` | no | unset | Audience(s), comma-separated, the Google OIDC ID token of a scheduled job must carry (`POST /api/jobs/spend-check`, `POST /api/jobs/refresh`). |
 | `CLOUD0_JOBS_INVOKERS` | no | unset | Comma-separated service-account emails allowed to call `/api/jobs/*`. Either unset = jobs answer `503 jobs_not_configured`. |
-| `CLOUD0_LABELS_CREDENTIALS` | no | unset | Absolute path to the **labels-writer** service-account key (a third, separate account; see "Assign products and labels"). Unset = the Attribution tab still assigns products with cloud0 rules and shows `gcloud` / Terraform for labels, but cannot write them. Secret: keep the key outside the repo. |
+| `CLOUD0_LABELS_CREDENTIALS` | no | unset | **Local development only.** Absolute path to a key of the labels-writer account. Ignored when `CLOUD0_LABELS_IMPERSONATE` is set; prefer impersonation, even locally. Secret: keep the key outside the repo, and delete it when done. |
+| `CLOUD0_LABELS_IMPERSONATE` | no | unset | **Recommended.** Email of the **labels-writer** service account (a separate, least-privilege account; see "Assign products and labels"), e.g. `cloud0-labels@<PROJECT_ID>.iam.gserviceaccount.com`. cloud0 impersonates it with its own credentials (ADC; on Cloud Run `cloud0-reader`), which need `roles/iam.serviceAccountTokenCreator` on it: short-lived tokens, no key. Wins over `CLOUD0_LABELS_CREDENTIALS`. Must be a service-account email, or label writes stay off. Unset (and no key) = the Attribution tab still assigns products with cloud0 rules and shows `gcloud` / Terraform for labels, but cannot write them. The deploy sets it to `cloud0-labels@<GCP_PROJECT_ID>` (override with the repository variable of the same name). |
 | `CLOUD0_MCP_TOKEN` | no | unset | Bearer token(s), comma-separated, for the MCP endpoint `POST /mcp` used by the Zer0 master agent (see `spec/mcp.md`). Unset/empty = endpoint disabled (always 401). The route bypasses the sign-in gate but never the token check, and every tool call also needs a valid `X-Zer0-Identity`. Secret: generate with `openssl rand -hex 32`; on Cloud Run it comes from Secret Manager `cloud0-mcp-token`. |
 | `CLOUD0_PUBLIC_URL` | yes (to serve) | unset | The address people open cloud0 at; the Zer0 redirect URI is `CLOUD0_PUBLIC_URL/auth/zer0/callback`, e.g. `https://cloud0.example.com` (absolute http(s) URL, no query or fragment; a trailing `/` is dropped). MCP results link to the dashboard with it (`url`). The deploy reads it from the `CLOUD0_PUBLIC_URL` repository secret (the repo is public). |
 | `CLOUD0_ZER0_ISSUER` | yes (to serve) | unset | Zer0's public base URL, exactly its `iss` (https; http only for localhost). Verifies sign-in ID tokens and `X-Zer0-Identity` on `/mcp`. Keys come from its OIDC discovery and JWKS (cached ≤ 1 h). |
@@ -366,7 +367,7 @@ The Attribution tab starts with **Assign products**: every billed resource of th
 
 - **Labels are the standard.** The product is carried by the plain GCP labels `product` and `env`. They appear in the billing export's `labels` column, so any FinOps or reporting tool can use them without cloud0. cloud0 honours them first, ahead of every rule.
 - **cloud0 rules make it count immediately.** Assign saves a user rule (priority tier 50, so it beats seeded guesses) that applies to every week, including history, because GCP labels only reach billing for usage *after* they are written. Resource-less billing lines (a load balancer rule, Secret Manager) can only be assigned this way.
-- **Write GCP labels** (optional, needs the labels-writer key): "Assign + write GCP labels…" reads the live labels, shows a per-resource diff plus the `gcloud` and **Terraform** equivalents, and writes only after you click Write. The write merges: other labels are untouched. It refuses with `409 preview_stale` if the live labels changed since the preview, and each write is recorded in the change history (`kind=labels`).
+- **Write GCP labels** (optional, needs the labels-writer account): "Assign + write GCP labels…" reads the live labels, shows a per-resource diff plus the `gcloud` and **Terraform** equivalents, and writes only after you click Write. The write merges: other labels are untouched. It refuses with `409 preview_stale` if the live labels changed since the preview, and each write is recorded in the change history (`kind=labels`).
 - **Terraform-managed infrastructure:** copy the Terraform from the preview into the repo instead (or as well). A label written directly in GCP on a Terraform-managed resource is removed by the next `terraform apply` unless the Terraform has it too.
 - **Export:** `GET /api/v1/attribution/export?format=csv|json` gives the attribution as FOCUS-style columns (`SubAccountId`, `ResourceName`, `ServiceName`, `EffectiveCost`, `Tags`, plus `x_Product`, `x_Environment`) to join with any reporting tool.
 
@@ -383,7 +384,19 @@ gcloud iam service-accounts create cloud0-labels --project=$P
 gcloud projects add-iam-policy-binding $P --member=serviceAccount:cloud0-labels@$P.iam.gserviceaccount.com --role=projects/$P/roles/cloud0LabelWriter
 ```
 
-Grant the role on every project in `CLOUD0_GCP_PROJECTS` whose resources you want to label (use `roles/…/cloud0LabelWriter` as created above). Create a key, keep it outside the repo and set `CLOUD0_LABELS_CREDENTIALS`. On Cloud Run: `bash deploy/provision.sh --labels-key <key.json>` stores it as secret `cloud0-labels-key`, and the deploy workflow mounts it when present.
+Grant the role on every project in `CLOUD0_GCP_PROJECTS` whose resources you want to label (use `roles/…/cloud0LabelWriter` as created above). In cloud0's own project `infra/terraform/labels.tf` manages the role, the account and the grant below.
+
+**Keyless (recommended): impersonation.** Let the account cloud0 runs as mint short-lived tokens for the labels writer, and point cloud0 at it. No key is created, stored or mounted:
+
+```sh
+gcloud iam service-accounts add-iam-policy-binding cloud0-labels@$P.iam.gserviceaccount.com \
+  --member=serviceAccount:cloud0-reader@$P.iam.gserviceaccount.com --role=roles/iam.serviceAccountTokenCreator
+CLOUD0_LABELS_IMPERSONATE=cloud0-labels@$P.iam.gserviceaccount.com
+```
+
+On Cloud Run the grant is Terraform's (`google_service_account_iam_member.labels_runtime_token_creator`, or `deploy/provision.sh`) and the deploy sets `CLOUD0_LABELS_IMPERSONATE`. Locally, grant `roles/iam.serviceAccountTokenCreator` on `cloud0-labels` to your own user and use `gcloud auth application-default login`; the IAM Credentials API (`iamcredentials.googleapis.com`) must be enabled. Every token is issued to cloud0-reader acting as cloud0-labels and is visible in Cloud Audit Logs.
+
+**Key file (local development only, not recommended).** `CLOUD0_LABELS_CREDENTIALS=/abs/path/key.json` still works when `CLOUD0_LABELS_IMPERSONATE` is unset. A downloaded key never expires on its own: keep it outside the repo and delete it (`gcloud iam service-accounts keys delete …`) when done. Production does not use one.
 
 **Never run Apply against a real project while testing.** The e2e suite and the tour use only reads and previews; the Go live tests create disabled `cloud0-test-*` objects and delete them again.
 
@@ -466,7 +479,6 @@ It creates the Artifact Registry repo `cloud0`, the Cloud SQL user `cloud0_app` 
 | `cloud0-zer0-client-secret` | `CLOUD0_ZER0_CLIENT_SECRET` | yes | provision.sh from the environment only (never `.env`) |
 | `cloud0-mcp-token` | `CLOUD0_MCP_TOKEN` | no (no enabled version = `/mcp` disabled) | provision.sh from the environment or `.env` |
 | `cloud0-github-app-key` | file `/secrets/github/key.pem` (`CLOUD0_GITHUB_APP_KEY_FILE`) | no | `provision.sh --github-app-key` |
-| `cloud0-labels-key` | file `/secrets/labels/key.json` (`CLOUD0_LABELS_CREDENTIALS`) | no | `provision.sh --labels-key` |
 
 The deploy refuses to run if either required secret has no enabled version. To rotate, add a version and redeploy (re-run the workflow, or push); the new revision and migrate job read `:latest`, and running instances keep the old value until replaced:
 

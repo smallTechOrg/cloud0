@@ -178,21 +178,32 @@ func buildAttribution(ctx context.Context, cfg config.Config, logger *slog.Logge
 	return deps
 }
 
-// buildLabeler wires GCP label writes. It needs its own least-privilege
-// service-account key (CLOUD0_LABELS_CREDENTIALS); without it the endpoints
-// answer 503 labels_not_configured and the UI shows gcloud commands only.
+// buildLabeler wires GCP label writes as a separate least-privilege account: impersonated through the service's own
+// credentials (CLOUD0_LABELS_IMPERSONATE, recommended) or, for local development, a key file
+// (CLOUD0_LABELS_CREDENTIALS). Without either the endpoints answer 503 labels_not_configured and the UI shows
+// gcloud commands only. Only the mode and the account email are logged, never credential material.
 func buildLabeler(ctx context.Context, logger *slog.Logger) labeler.Client {
-	path := strings.TrimSpace(os.Getenv(labeler.EnvCredentials))
-	if path == "" {
+	cfg, err := labeler.ConfigFromEnv(os.Getenv)
+	if err != nil {
+		logger.Error("labels.config", slog.String("error", err.Error()))
+		return nil
+	}
+	if cfg.Mode == labeler.AuthNone {
 		logger.Info("labels.ready", slog.Bool("writable", false))
 		return nil
 	}
-	c, err := labeler.NewREST(ctx, path)
+	c, err := labeler.New(ctx, cfg)
 	if err != nil {
-		logger.Error("labels.client", slog.String("error", err.Error()))
+		logger.Error("labels.client", slog.String("mode", string(cfg.Mode)), slog.String("error", err.Error()))
 		return nil
 	}
-	logger.Info("labels.ready", slog.Bool("writable", true))
+	attrs := []any{slog.Bool("writable", true), slog.String("mode", string(cfg.Mode))}
+	if cfg.Mode == labeler.AuthImpersonate {
+		attrs = append(attrs, slog.String("account", cfg.Impersonate))
+	} else {
+		logger.Warn("labels.key_file", slog.String("hint", "service-account keys are for local development; set "+labeler.EnvImpersonate+" instead"))
+	}
+	logger.Info("labels.ready", attrs...)
 	return c
 }
 

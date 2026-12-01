@@ -32,3 +32,12 @@ resource "google_project_iam_member" "labels_writer" {
   role    = google_project_iam_custom_role.label_writer.id
   member  = "serviceAccount:${google_service_account.labels.email}"
 }
+
+# Keyless: cloud0's runtime account (cloud0-reader) impersonates this account for label writes
+# (CLOUD0_LABELS_IMPERSONATE), minting short-lived tokens through the IAM Credentials API. No key is ever created.
+# Additive, on this account only: cloud0-reader cannot act as any other account.
+resource "google_service_account_iam_member" "labels_runtime_token_creator" {
+  service_account_id = google_service_account.labels.name
+  role               = "roles/iam.serviceAccountTokenCreator"
+  member             = "serviceAccount:${local.runtime_sa_email}"
+}
