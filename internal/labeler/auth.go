@@ -6,11 +6,10 @@ import (
 	"time"
 
 	"golang.org/x/oauth2"
-	"golang.org/x/oauth2/google"
 )
 
-func newAuthedClient(ctx context.Context, creds *google.Credentials) *http.Client {
-	hc := oauth2.NewClient(ctx, creds.TokenSource)
+func newTokenClient(ctx context.Context, ts oauth2.TokenSource) *http.Client {
+	hc := oauth2.NewClient(ctx, ts)
 	hc.Timeout = 60 * time.Second
 	return hc
 }

@@ -20,7 +20,7 @@ import (
 const (
 	labelsChangeKind = "labels"
 	maxLabelItems    = 100
-	labelsHint       = "Set CLOUD0_LABELS_CREDENTIALS to the cloud0-labels service-account key path and restart — see README → Labels setup."
+	labelsHint       = "Set CLOUD0_LABELS_IMPERSONATE to the cloud0-labels service-account email (the runtime account needs roles/iam.serviceAccountTokenCreator on it) and restart — see README → Assign products and labels."
 )
 
 func (d Deps) registerLabels(r *router) {

@@ -36,13 +36,3 @@ import {
   to = google_project_iam_member.labels_writer
   id = "${var.project_id} projects/${var.project_id}/roles/cloud0LabelWriter serviceAccount:cloud0-labels@${var.project_id}.iam.gserviceaccount.com"
 }
-
-import {
-  to = google_secret_manager_secret.labels_key
-  id = "projects/${var.project_id}/secrets/cloud0-labels-key"
-}
-
-import {
-  to = google_secret_manager_secret_iam_member.labels_key_runtime
-  id = "projects/${var.project_id}/secrets/cloud0-labels-key roles/secretmanager.secretAccessor serviceAccount:${local.runtime_sa_email}"
-}

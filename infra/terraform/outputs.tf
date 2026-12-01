@@ -9,6 +9,6 @@ output "artifact_registry" {
 }
 
 output "labels_service_account" {
-  description = "Create a key for this account and store it with: deploy/provision.sh --labels-key <key.json>."
+  description = "Labels-writer account. The deploy sets CLOUD0_LABELS_IMPERSONATE to it; cloud0-reader impersonates it (no key)."
   value       = google_service_account.labels.email
 }
