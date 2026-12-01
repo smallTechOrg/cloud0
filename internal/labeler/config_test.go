@@ -45,7 +45,7 @@ func TestConfigFromEnv_RejectsNonServiceAccount(t *testing.T) {
 		"x@p.iam.gserviceaccount.com", // id too short
 		"cloud0-labels@evil.com/.gserviceaccount.com",
 		"cloud0-labels@p.iam.gserviceaccount.com\nx@q.iam.gserviceaccount.com",
-		`{"type":"service_account","private_key":"-----BEGIN PRIVATE KEY-----"}`, // a key pasted by mistake
+		`{"type":"service_account","private_key":"PRIVATE-KEY-PLACEHOLDER"}`, // a key pasted by mistake
 	} {
 		_, err := ConfigFromEnv(envOf(map[string]string{EnvImpersonate: v, EnvCredentials: "/k.json"}))
 		if err == nil {
@@ -53,7 +53,7 @@ func TestConfigFromEnv_RejectsNonServiceAccount(t *testing.T) {
 			continue
 		}
 		// The error names the variable but never echoes the value (it could be a pasted key).
-		if strings.Contains(err.Error(), "PRIVATE") || !strings.Contains(err.Error(), EnvImpersonate) {
+		if strings.Contains(err.Error(), "PRIVATE-KEY") || !strings.Contains(err.Error(), EnvImpersonate) {
 			t.Errorf("%q: unexpected error %q", v, err)
 		}
 	}
