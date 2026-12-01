@@ -15,7 +15,8 @@ export type TabId =
   | 'vendors'
   | 'limits'
   | 'rightsizing'
-  | 'targets';
+  | 'targets'
+  | 'access-requests';
 
 export interface TabDef {
   id: TabId;
@@ -104,6 +105,13 @@ export const TABS: readonly TabDef[] = [
     label: 'Targets',
     phase: 1,
     description: 'Per-product monthly targets and progress; GCP budgets mirrored as targets in Phase 4.',
+  },
+  {
+    id: 'access-requests',
+    label: 'Access requests',
+    phase: 1,
+    description:
+      'Requests sent from the public landing page, newest first, with a status filter. Approve or Decline only records the decision; onboarding is manual.',
   },
 ];
 

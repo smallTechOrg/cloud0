@@ -115,7 +115,7 @@ func TestPasswordGate_LoginSetsASessionThatLetsRequestsThrough(t *testing.T) {
 	if !c.Expires.Equal(gateNow.Add(sessionTTL).Truncate(time.Second)) {
 		t.Errorf("cookie expires %v, want %v", c.Expires, gateNow.Add(sessionTTL))
 	}
-	for _, p := range []string{"/", "/api/v1/health"} {
+	for _, p := range []string{"/app", "/api/v1/health"} {
 		req := httptest.NewRequest(http.MethodGet, p, nil)
 		req.AddCookie(c)
 		if rec := serve(h, req); rec.Code != http.StatusTeapot {
@@ -236,7 +236,10 @@ func TestNewHandler_AsksForAPasswordOnlyWhenOneIsConfigured(t *testing.T) {
 	if rec := serve(handler(""), httptest.NewRequest(http.MethodPost, "/api/v1/login", strings.NewReader(`{}`))); rec.Code != http.StatusNotFound {
 		t.Errorf("no password: POST /api/v1/login = %d, want 404 (no login without a password)", rec.Code)
 	}
-	if rec := serve(handler(testPassword), httptest.NewRequest(http.MethodGet, "/", nil)); rec.Code != http.StatusSeeOther {
-		t.Errorf("password set: GET / = %d, want 303 to /login", rec.Code)
+	if rec := serve(handler(testPassword), httptest.NewRequest(http.MethodGet, "/app", nil)); rec.Code != http.StatusSeeOther {
+		t.Errorf("password set: GET /app = %d, want 303 to /login", rec.Code)
+	}
+	if rec := serve(handler(testPassword), httptest.NewRequest(http.MethodGet, "/", nil)); rec.Code != http.StatusOK {
+		t.Errorf("password set: GET / = %d, want 200 (the public landing page)", rec.Code)
 	}
 }

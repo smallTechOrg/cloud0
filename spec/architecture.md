@@ -29,7 +29,7 @@ Phase 2+ adds more read-only sources behind the same orchestrator (Cloud Monitor
 | Summary | `internal/summary` | `GET /summary`: runs independent health checks concurrently, each with its own timeout (a failing source → `unknown`, never a 500), and the pure evaluation of each check. |
 | Cloud Run health | `internal/runhealth` | Read-only Cloud Run Admin API client (v2 services, v1 global jobs list) that finds services and jobs that cannot run; a TTL cache in front. |
 | HTTP API | `internal/httpapi` | Router, response envelope, handlers per resource (`spec/api.md`). |
-| Web UI host | `internal/webui` | Embeds the built frontend, serves it with SPA fallback, serves the committed placeholder when no frontend build is present. |
+| Web UI host | `internal/webui` | Embeds the built frontend: the public landing page at `/` (`index.html`) and the dashboard at `/app` (`app.html`, SPA fallback for `/app/*`); serves the committed placeholder when no frontend build is present. The password gate (`internal/httpapi/password.go`) decides what is public. |
 | Test env | `internal/testenv` | Test-only helpers: load repo-root `.env` when vars are absent, skip-with-message when BigQuery vars are missing, temp SQLite DB per test. |
 | Frontend | `web/` | Next.js (TypeScript) app, `output: 'export'`, consumes `/api/v1` via a typed client; Playwright e2e. |
 

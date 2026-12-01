@@ -2,7 +2,7 @@
 
 import { type FormEvent, useState } from 'react';
 import { postLogin, toApiError } from '@/lib/api';
-import { afterLogin } from '@/lib/login';
+import { APP_PATH, afterLogin } from '@/lib/login';
 import styles from './LoginForm.module.css';
 
 /** The /login card: one password field (there is no username). */
@@ -22,7 +22,7 @@ export function LoginForm() {
       const apiErr = toApiError(err);
       if (apiErr.code === 'not_found') {
         // No CLOUD0_PASSWORD on this server: nothing to sign in to.
-        window.location.replace('/');
+        window.location.replace(APP_PATH);
         return;
       }
       setError(apiErr.message);
@@ -35,7 +35,7 @@ export function LoginForm() {
       <form className={styles.card} onSubmit={onSubmit} data-testid="login-form">
         <div>
           <h1 className={styles.brand}>cloud0</h1>
-          <p className={styles.lead}>Weekly GCP cost review</p>
+          <p className={styles.lead}>Cost and reliability review for Google Cloud</p>
         </div>
         <label className={styles.field}>
           <span>Password</span>
@@ -58,6 +58,9 @@ export function LoginForm() {
         <button type="submit" className={styles.primary} disabled={busy || password === ''}>
           {busy ? 'Signing in…' : 'Sign in'}
         </button>
+        <p className={styles.alt}>
+          No password yet? <a href="/#request-access">Request access</a>
+        </p>
       </form>
     </main>
   );

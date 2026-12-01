@@ -202,9 +202,13 @@ Body: `{"body": "text"}`. Non-empty → upsert, 200 as GET. Empty string (after 
 
 | Path | Behaviour |
 |---|---|
-| `GET /` | embedded `index.html` (or `placeholder.html` when no frontend build), `Cache-Control: no-cache` |
+| `GET /` | the public landing page: embedded `index.html` (or `placeholder.html` when no frontend build), `Cache-Control: no-cache` |
+| `GET /app` | the dashboard: embedded `app.html`, `Cache-Control: no-cache`; tabs stay client-side (`/app#cost`) |
+| `GET /robots.txt` | allows `/`, disallows `/app`, `/api`, `/login` |
 | `GET /_next/static/*`, other emitted files | embedded asset, `Cache-Control: public, max-age=31536000, immutable` |
-| any other non-`/api` path | `index.html`, 200 (SPA fallback) |
+| a missing file (path with an extension) | 404 |
+| any other non-`/api` path under `/app/` | `app.html`, 200 (SPA fallback) |
+| any other non-`/api` path | `index.html` (landing), 200 |
 | `/api/v1/*` unmatched | 404 `not_found` envelope |
 
 ## Password access (optional, `CLOUD0_PASSWORD`)
@@ -214,12 +218,37 @@ Off when `CLOUD0_PASSWORD` is unset (local use): nothing below applies and `/api
 - **Browsers** sign in on `GET /login` (one password field). It posts to `POST /api/v1/login`, which sets the `cloud0_session` cookie (HttpOnly, SameSite=Lax, Secure over HTTPS, 30 days). The cookie is signed with a key derived from the password, so changing the password signs everyone out.
 - **Scripts** may instead send the password with HTTP Basic auth; the username is ignored (`curl -u :PASSWORD`).
 - **A wrong password** (sign-in or Basic auth) is answered after a 1 s delay, to slow guessing; the password itself should be long and random.
-- **Without either:** a page request answers `303` to `/login?next=<path>`; an API request answers `401 unauthorized` (envelope, hint names both ways in). No `WWW-Authenticate` header is sent, so the browser never shows its own sign-in dialog. `GET /login`, `/login.html` and `/_next/*` (the page and its static assets) are always served.
+- **Without either:** a page request answers `303` to `/login?next=<path>`; an API request answers `401 unauthorized` (envelope, hint names both ways in). No `WWW-Authenticate` header is sent, so the browser never shows its own sign-in dialog.
+- **Public (no password):** the landing page `/` (`/index.html`, `/index.txt` and the root-level `/__next.*.txt` payloads), `/login` (`/login.html`, `/login.txt`, `/login/*`), `/_next/*`, `/icon.svg`, `/favicon.ico`, `/robots.txt`, and `POST /api/v1/access-requests`. Paths that are not already clean (`/_next/../app`) are never public. Everything else, `/app` and every other `/api/v1` call included, is gated as above.
+- **Signed in:** `GET`/`HEAD /` with a valid session cookie answers `302` to `/app`. After sign-in, `/login` sends the browser to its same-origin `next` (where `/` means `/app`), else `/app`.
 
 ### `POST /api/v1/login`
 Body: `{"password": "text"}`. Match → 200 `{"ok": true}` plus the session cookie. Mismatch → 401 `invalid_password`. Malformed body → 400 `invalid_request`.
 
 Exception: `POST /mcp` (the read-only MCP endpoint, `spec/mcp.md`) is never behind the password; it requires its own bearer token.
+
+## Access requests (2026-12-01)
+
+The landing page's "Request access" form. No email or notification is sent; the owner reviews requests in the app's Access requests tab.
+
+### `POST /api/v1/access-requests` (public)
+Body (≤ 16 KiB, unknown fields rejected): `{"name": "…", "email": "…", "company": "…", "role": "…", "message": "…", "website": ""}`. `name` (≤ 200) and `email` (≤ 254, shape-checked, stored lower-cased) are required; `company`, `role` (≤ 200) and `message` (≤ 2000, may span lines) are optional; control characters are rejected outside `message`. `website` is a honeypot: when filled, the answer is the normal 202 and nothing is stored.
+- **202** `{"ok": true}` — stored, or silently dropped (honeypot, or the same email already sent a request in the last 24 h). Nothing stored is echoed back. Logs `access_request.created` with the id only (never the email or message).
+- **400** `invalid_access_request` (field named in the message) or `invalid_request` (malformed JSON, unknown field); **413** `body_too_large`.
+- **429** `rate_limited` with `Retry-After`: more than 5 POSTs from one client IP in a rolling hour (in memory, per instance; the IP is the first `X-Forwarded-For` hop, else the peer address; every POST counts, honeypot and invalid ones included), or 200 requests stored in the last 24 h across all senders.
+- Stored: `ip_hash` = sha256(server-side salt derived from `CLOUD0_PASSWORD` + IP), never the raw IP; `user_agent` truncated to 256 characters.
+
+### `GET /api/v1/access-requests` (password)
+Query: `status` = `new|approved|declined|all` (default `all`), `limit` 1–200 (default 50), `before` = an id (cursor). Newest first. 200:
+```json
+{"access_requests": [{"id": 3, "created_at": "2026-12-01T09:00:00Z", "name": "Ada", "email": "ada@example.com",
+   "company": "Example Co", "role": null, "message": "…", "user_agent": "Mozilla/5.0 …", "status": "new", "handled_at": null}],
+ "next_before": 3, "counts": {"new": 4, "approved": 1, "declined": 0}}
+```
+`next_before` is `null` on the last page; `counts` covers every request whatever the filter. 400 `invalid_request` for a bad parameter.
+
+### `PATCH /api/v1/access-requests/{id}` (password)
+Body `{"status": "approved" | "declined" | "new"}`. 200 the updated request; `handled_at` is set to now for approved/declined and cleared for new. Approving only records the decision (onboarding is manual). 400 `invalid_request`, 404 `not_found`.
 
 ## Phase 2 additions (frozen)
 

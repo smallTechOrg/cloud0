@@ -23,6 +23,9 @@ var placeholder []byte
 
 const indexName = "index.html"
 
+// appName is the dashboard route (app.html); "/" is the public landing page.
+const appName = "app"
+
 // Mode is what the handler serves: "real" or "placeholder".
 type Mode string
 
@@ -45,9 +48,12 @@ func CurrentMode() Mode {
 	return ModePlaceholder
 }
 
-// Handler serves the embedded UI: "/" and any unknown non-/api path return
-// index.html (SPA fallback, Cache-Control: no-cache); every other emitted
-// file is served immutable for a year. Only GET and HEAD are accepted.
+// Handler serves the embedded UI: "/" is index.html (the landing page) and
+// "/app" is app.html (the dashboard). Unknown paths under /app return
+// app.html and other unknown paths index.html (SPA fallback, Cache-Control:
+// no-cache), except unknown files with an extension, which are 404s. Every
+// other emitted file is served immutable for a year. Only GET and HEAD are
+// accepted. The password gate (internal/httpapi) decides who may see what.
 func Handler() http.Handler {
 	sub, err := fs.Sub(dist, "dist")
 	if err != nil {
@@ -76,6 +82,19 @@ func Handler() http.Handler {
 			if alt, err2 := fs.ReadFile(sub, name+".html"); err2 == nil {
 				serveBytes(w, r, name+".html", alt, modTime, "no-cache")
 				return
+			}
+			// A missing file (it has an extension) is a 404, not a page.
+			if path.Ext(name) != "" {
+				http.NotFound(w, r)
+				return
+			}
+			// Unknown paths under /app are the dashboard's (SPA fallback);
+			// any other unknown path gets the landing page.
+			if name == appName || strings.HasPrefix(name, appName+"/") {
+				if app, err2 := fs.ReadFile(sub, appName+".html"); err2 == nil {
+					serveBytes(w, r, appName+".html", app, modTime, "no-cache")
+					return
+				}
 			}
 			serveIndex(w, r, sub, modTime)
 			return

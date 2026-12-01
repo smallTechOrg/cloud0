@@ -41,8 +41,9 @@ func (r *router) finish() {
 
 const apiPrefix = "/api/v1"
 
-// registerRoutes wires every /api/v1 endpoint of spec/api.md.
-func registerRoutes(mux *http.ServeMux, deps Deps) {
+// registerRoutes wires every /api/v1 endpoint of spec/api.md and returns the
+// router (tests enumerate its routes).
+func registerRoutes(mux *http.ServeMux, deps Deps) *router {
 	r := newRouter(mux, deps)
 	r.handle(http.MethodGet, apiPrefix+"/health", deps.handleHealth)
 	r.handle(http.MethodGet, apiPrefix+"/config", deps.handleConfig)
@@ -67,5 +68,7 @@ func registerRoutes(mux *http.ServeMux, deps Deps) {
 	deps.registerDaily(r)
 	deps.registerJobs(r)
 	deps.registerSummary(r)
+	deps.registerAccessRequests(r)
 	r.finish()
+	return r
 }

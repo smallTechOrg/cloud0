@@ -3,8 +3,9 @@ import type { ReactNode } from 'react';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'cloud0 — weekly GCP cost review',
-  description: 'Internal dashboard: GCP billing per ISO week, net of credits.',
+  title: 'cloud0 — cost and reliability review for Google Cloud',
+  description:
+    'cloud0 shows small teams on Google Cloud what needs attention across their projects: cost by product and environment, spend increases, budgets vs forecast, alert coverage, errors and rightsizing.',
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

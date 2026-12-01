@@ -89,3 +89,36 @@ func TestHandler_RealBuildServesStaticAssetsImmutable(t *testing.T) {
 		t.Fatalf("asset cache-control %q", cc)
 	}
 }
+
+func TestHandler_MissingFileWithAnExtensionIs404(t *testing.T) {
+	if !IsReal() {
+		t.Skip("no frontend build embedded: every path serves the placeholder")
+	}
+	for _, p := range []string{"/favicon.ico.missing", "/app/nope.js", "/wp-login.php"} {
+		if res, _ := get(t, Handler(), http.MethodGet, p); res.StatusCode != http.StatusNotFound {
+			t.Errorf("GET %s = %d, want 404", p, res.StatusCode)
+		}
+	}
+}
+
+func TestHandler_AppAndItsSubpathsServeTheDashboard(t *testing.T) {
+	if !IsReal() {
+		t.Skip("no frontend build embedded (run make web-build)")
+	}
+	_, app := get(t, Handler(), http.MethodGet, "/app")
+	_, landing := get(t, Handler(), http.MethodGet, "/")
+	if app == landing || !strings.Contains(app, `data-cloud0-ui="real"`) {
+		t.Fatal("/app does not serve its own page")
+	}
+	for _, p := range []string{"/app/", "/app/some/route"} {
+		if res, body := get(t, Handler(), http.MethodGet, p); res.StatusCode != http.StatusOK || body != app {
+			t.Errorf("GET %s = %d, want the /app page", p, res.StatusCode)
+		}
+	}
+	if _, body := get(t, Handler(), http.MethodGet, "/some/client/route"); body != landing {
+		t.Error("an unknown path outside /app must get the landing page, not the dashboard")
+	}
+	if res, body := get(t, Handler(), http.MethodGet, "/robots.txt"); res.StatusCode != http.StatusOK || !strings.Contains(body, "Disallow: /app") {
+		t.Errorf("robots.txt = %d %q", res.StatusCode, body)
+	}
+}
