@@ -1,6 +1,6 @@
 # cloud0 — UI
 
-One page at `/`, served by the Go binary. Tabs are client-side (`#cost`, `#metrics`, …). Dense, spreadsheet-like, desktop-first (min width 1100 px); plain system font; numbers right-aligned, 2 decimals, amounts formatted by `formatMoney(value, config.currency)` (Intl.NumberFormat, en-IN grouping; the header says "<CURRENCY>, net of credits", e.g. "INR, net of credits"). Every surface that is not functional in the current phase is a **labelled stub** rendered with the stub pattern below — never an empty table, never a blank panel.
+The dashboard is one page at `/app`, served by the Go binary (behind the password when `CLOUD0_PASSWORD` is set). Tabs are client-side (`/app#cost`, `/app#metrics`, …). `/` is the public landing page (below). Dense, spreadsheet-like, desktop-first (min width 1100 px); plain system font; numbers right-aligned, 2 decimals, amounts formatted by `formatMoney(value, config.currency)` (Intl.NumberFormat, en-IN grouping; the header says "<CURRENCY>, net of credits", e.g. "INR, net of credits"). Every surface that is not functional in the current phase is a **labelled stub** rendered with the stub pattern below — never an empty table, never a blank panel.
 
 ## Layout
 
@@ -52,6 +52,7 @@ One page at `/`, served by the Go binary. Tabs are client-side (`#cost`, `#metri
 | Limits | 2 | `StubPanel` — "Coming in Phase 2 — usage vs free-tier allowances (GCS, Cloud Run, Cloud Logging, disk throughput, Groq rate limits) with proximity warnings." |
 | Rightsizing | 3 | `StubPanel` — "Coming in Phase 3 — VMs under ~15% CPU for weeks, idle disks and unused static IPs, with the evidence window." |
 | Targets | 3 | `StubPanel` — "Coming in Phase 3 — per-product monthly targets and progress; GCP budgets mirrored as targets in Phase 4." |
+| Access requests | 1 (real, last tab) | Requests from the landing page's form (`GET /access-requests`), newest first, 50 per page with "Show older requests". Status filter New (default) / Approved / Declined / All with counts. Each card: name, mailto email, status badge, role · company, message, requested/decided time; **Approve**, **Decline**, **Mark as new** (`PATCH /access-requests/{id}`). A note above the list says Approve and Decline only record the decision: nothing is emailed, no account is created, onboarding is manual. |
 
 **Stub pattern (`StubPanel`)** — a bordered panel with: badge "Not functional yet", heading "<Tab> — Coming in Phase N", one paragraph (above) describing exactly what it will show, and the line "Nothing on this tab is interactive in the current build." Stub columns in tables use the header suffix " (stub)", cells render "—" with `title="Arrives in Phase N"`.
 
@@ -111,3 +112,11 @@ Header: "2026-W42 · Compute Engine · 1,191.69" with the week StatusBadge. Sect
 ## Phase 1 real vs stub summary
 
 Real: TopBar (all controls), Cost tab (table, flags, thresholds, CSV, annotation), Cell Inspector (provenance + drill-down), RunLogDrawer, error states. Stub: nine tabs listed above and the two vendor columns.
+
+## Landing page (`/`, public)
+
+The product page for cloud0 by smallTech, for small teams on Google Cloud. Static (no external fonts, scripts or trackers), responsive down to 320 px with no horizontal scroll, and follows `prefers-color-scheme` (light and dark; the dashboard stays light). Sections: sticky header (brand, Features, How it works, **Sign in** → `/login`); hero (one `h1`, **Request access** → `#request-access`, **Sign in**, "Access by request · Runs in your own GCP project · Read-only by default", a static illustration of the Summary page with real check titles and no numbers); features (Summary, cost by product/environment, attribution and unattributed cost, spend-increase detection, budgets vs forecast, alerts as Terraform pull requests, alert coverage gaps, error triage, rightsizing); how it works (runs in your project, read-only by default, changes through your repository) and principles; the **Request access** form (name and work email required; company, role, "What do you run on Google Cloud?"; a hidden `website` honeypot) posting to `POST /api/v1/access-requests`, with a thank-you state, a 429 message and inline field errors; footer.
+
+- A signed-in visitor never sees it: the server answers `/` with `302 /app`.
+- Old dashboard links `/#<tab>` (any id from the tab list) are forwarded client-side with `location.replace('/app#<tab>')`; the landing page's own anchors are not tab ids.
+- `/login` sends the browser to `/app` after sign-in (or its same-origin `next`), and links to `/#request-access`.

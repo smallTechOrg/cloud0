@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test';
 // Rightsizing tab against the live binary: loads without an error banner and
 // shows either candidates or the honest empty state; filters narrow the list.
 test('Rightsizing tab: candidates or empty state, filters, CSV button', async ({ page }) => {
-  await page.goto('/#cost');
+  await page.goto('/app#cost');
   await expect(page.getByTestId('api-status')).toContainText('connected', { timeout: 15_000 });
   await page.getByTestId('nav-tab-rightsizing').click();
   const panel = page.getByTestId('rightsizing-panel');

@@ -111,7 +111,7 @@ VALUES (?, 2026, 43, ?, 'settling', 'cloudrun', 'proj-a', 'svc-a', 7, '{}')`, r.
 		t.Fatalf("0002-shaped insert: %v", err)
 	}
 	applied, err := s.Migrate(ctx)
-	if err != nil || len(applied) != 5 || applied[0].Source != "0003_error_codes.sql" || applied[1].Source != "0004_alerts.sql" || applied[2].Source != "0005_attribution.sql" || applied[3].Source != "0006_daily.sql" || applied[4].Source != "0007_spend_checks.sql" {
+	if err != nil || len(applied) != 6 || applied[5].Source != "0008_access_requests.sql" || applied[0].Source != "0003_error_codes.sql" || applied[1].Source != "0004_alerts.sql" || applied[2].Source != "0005_attribution.sql" || applied[3].Source != "0006_daily.sql" || applied[4].Source != "0007_spend_checks.sql" {
 		t.Fatalf("Migrate: %+v %v", applied, err)
 	}
 	_, rows, err := LatestErrorRows(ctx, s.DB, week)

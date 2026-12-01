@@ -21,7 +21,7 @@ const PANELS: Array<[string, string]> = [
 const HEADED = new Set(['summary', 'attribution', 'alerts', 'incidents', 'budgets', 'rightsizing']);
 
 test('every tab renders its panel with no error banner; Vendors is the labelled stub', async ({ page }) => {
-  await page.goto('/#cost');
+  await page.goto('/app#cost');
   await expect(page.getByTestId('api-status')).toContainText('connected', { timeout: 15_000 });
   await expect(page.getByTestId('week-picker')).toBeEnabled({ timeout: 15_000 });
 
@@ -50,7 +50,7 @@ test('every tab renders its panel with no error banner; Vendors is the labelled 
 });
 
 test('Cost tab By product shows a reconciliation badge or an empty-state hint', async ({ page }) => {
-  await page.goto('/#cost');
+  await page.goto('/app#cost');
   await expect(page.getByTestId('api-status')).toContainText('connected', { timeout: 15_000 });
   await expect(page.getByTestId('cost-dimension-toggle')).toBeVisible({ timeout: 15_000 });
   await page.getByTestId('cost-dimension-product').click();

@@ -78,3 +78,14 @@
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
+
+.alt {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--muted);
+  text-align: center;
+}
+
+.alt a {
+  color: var(--accent);
+}

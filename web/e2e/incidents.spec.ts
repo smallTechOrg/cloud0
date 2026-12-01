@@ -7,7 +7,7 @@ const SMOKE_WEEK = process.env.CLOUD0_SMOKE_WEEK ?? '2026-W42';
 test.setTimeout(120_000);
 
 test('Incidents tab shows incidents or "Nothing firing", the history table and the review button', async ({ page }) => {
-  await page.goto('/#cost');
+  await page.goto('/app#cost');
   await expect(page.getByTestId('api-status')).toContainText('connected', { timeout: 15_000 });
   const picker = page.getByTestId('week-picker');
   await expect(picker).toBeEnabled({ timeout: 15_000 });

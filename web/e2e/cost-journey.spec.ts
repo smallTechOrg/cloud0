@@ -34,7 +34,7 @@ async function cellNet(cell: Locator): Promise<number> {
 }
 
 test('Phase 1 journey: refresh → table → inspector → drill-down → CSV → note → thresholds → stubs → run log', async ({ page }) => {
-  await page.goto('/#cost');
+  await page.goto('/app#cost');
   await expect(page.locator('body')).toHaveAttribute('data-cloud0-ui', 'real');
   await expect(page.getByTestId('api-status')).toContainText('connected', { timeout: 15_000 });
 
@@ -170,7 +170,7 @@ test('unknown API paths return the not_found envelope and a deep-linked stub tab
   expect(body.error.code).toBe('not_found');
 
   // The page itself always renders the shell even when a data call fails.
-  await page.goto('/#vendors');
+  await page.goto('/app#vendors');
   await expect(page.getByTestId('stub-panel')).toContainText('Vendors — Coming in Phase 4');
   await expect(page.getByTestId('api-status')).toContainText('connected', { timeout: 15_000 });
 });

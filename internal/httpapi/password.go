@@ -26,6 +26,8 @@ const (
 	// throttles naive guessing; the real defence is a long random password,
 	// as provision.sh and the README ask for.
 	failDelay = time.Second
+	// appPath is where the dashboard lives; / is the public landing page.
+	appPath = "/app"
 )
 
 type passwordGate struct {
@@ -97,12 +99,20 @@ func (g *passwordGate) basicOK(r *http.Request) bool {
 	return false
 }
 
-// public is what the sign-in page itself needs: the page, its RSC payload
-// (login.txt, login/*) and the static assets.
+// public is what needs no password: the landing page at / (index.html, its
+// RSC payloads index.txt and the root-level __next.*.txt files), the sign-in
+// page (login.html, login.txt, login/*), the static assets, the icon and
+// robots.txt. The app itself (/app) and everything else stay gated.
 func public(r *http.Request) bool {
 	p := r.URL.Path
+	if path.Clean(p) != p {
+		return false // "/_next/../app" and the like: the mux redirects to the clean path first
+	}
 	switch p {
-	case "/login", "/login.html", "/login.txt":
+	case "/", "/index.html", "/index.txt", "/login", "/login.html", "/login.txt", "/robots.txt", "/favicon.ico", "/icon.svg":
+		return true
+	}
+	if strings.HasPrefix(p, "/__next.") && !strings.Contains(p[1:], "/") {
 		return true
 	}
 	return strings.HasPrefix(p, "/login/") || strings.HasPrefix(p, "/_next/")
@@ -122,9 +132,15 @@ func (g *passwordGate) wrap(next http.Handler) http.Handler {
 			g.handleLogin(w, r)
 			return
 		}
+		// A signed-in browser opening the landing page goes straight to the app.
+		if r.URL.Path == "/" && (r.Method == http.MethodGet || r.Method == http.MethodHead) && g.validSession(r) {
+			http.Redirect(w, r, appPath, http.StatusFound)
+			return
+		}
 		// Job endpoints authenticate with a Google OIDC token of their own.
 		// /mcp has its own bearer-token check (mcp.go); it is never open.
-		if public(r) || isJobPath(r.URL.Path) || r.URL.Path == mcpPath || g.validSession(r) || g.basicOK(r) {
+		// POST /api/v1/access-requests is the landing page's public form.
+		if public(r) || isPublicAccessRequest(r) || isJobPath(r.URL.Path) || r.URL.Path == mcpPath || g.validSession(r) || g.basicOK(r) {
 			next.ServeHTTP(w, r)
 			return
 		}

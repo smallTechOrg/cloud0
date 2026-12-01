@@ -9,7 +9,7 @@ const REFRESH_TIMEOUT_MS = 150_000;
 test.setTimeout(300_000);
 
 test('Errors tab explains itself: how counted, exact codes, sampled paths, Logs Explorer link', async ({ page }) => {
-  await page.goto('/#cost');
+  await page.goto('/app#cost');
   await expect(page.getByTestId('api-status')).toContainText('connected', { timeout: 15_000 });
   const picker = page.getByTestId('week-picker');
   await expect(picker).toBeEnabled({ timeout: 15_000 });

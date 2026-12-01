@@ -6,7 +6,7 @@ Infrastructure as code: [`infra/terraform/`](infra/terraform/) (cloud0's own GCP
 
 Design and contract: [`spec/`](spec/) (`architecture.md`, `api.md`, `data.md`, `ui.md`, `roadmap.md`). Build journal: [`NOTES.md`](NOTES.md).
 
-**All commands below run from the repository root** (`/Users/sai/Workspace/Code/cloud0`) unless the code block says otherwise. The dashboard URL is **http://127.0.0.1:8087/**.
+**All commands below run from the repository root** (`/Users/sai/Workspace/Code/cloud0`) unless the code block says otherwise. The dashboard URL is **http://127.0.0.1:8087/app**; `/` is the public landing page (see *Landing page and access requests*).
 
 ## Scaffold vs. Phase 1 (this table describes the delta; Phase 1 is the target state of this repo)
 
@@ -47,6 +47,10 @@ Opening cloud0 lands on **Summary** (`#summary`; every other tab keeps its own h
 - **Cost data freshness** (warns when the last successful refresh is older than 36 h), **top errors this week** and **rightsizing savings**.
 
 A check whose source fails shows as *unknown* with the error; the others still load (`GET /api/v1/summary`, `spec/api.md → Summary`).
+
+## Landing page and access requests
+
+`/` is a public product page for cloud0 (no password; `robots.txt` keeps `/app`, `/api` and `/login` out of search engines). Its **Request access** form posts to `POST /api/v1/access-requests`, which stores the request in the `access_requests` table (migration 0008). Nothing is emailed: review requests in the dashboard's last tab, **Access requests**, where Approve and Decline only record the decision; onboarding is manual. Spam limits: a hidden honeypot field, 5 requests per client IP per hour, 200 stored requests per 24 h overall, and one request per email per 24 h (`spec/api.md → Access requests`). The dashboard moved to **`/app`** (tabs `/app#cost`, …); old `/#cost` links are forwarded, and a signed-in browser opening `/` goes straight to `/app`.
 
 ## 1. Configure
 
@@ -382,7 +386,7 @@ internal/limits        free-tier allowances and proximity levels
 internal/attribution   rules engine, seeder, breakdowns, targets, rightsizing, optional proposer
 internal/alerting      alert policies, templates, engine (preview/apply), incidents, history; budgets/ and monclient/ (GCP clients)
 internal/httpapi       router, envelope, handlers for every endpoint in spec/api.md
-internal/webui         embedded UI (dist/ synced by make web-build) + placeholder page
+internal/webui         embedded UI (dist/ synced by make web-build): landing page at /, dashboard at /app; placeholder page
 internal/testenv       test helpers: .env loading, BigQuery skip rule, temp DB, free port
 tests/scaffold         cross-process boot test
 tests/smoke            live smokes (Phase 1 cost refresh; Phase 2 metrics/errors/limits/month; real GCP, real server)

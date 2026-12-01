@@ -18,7 +18,7 @@ test('API health reports the real embedded UI', async ({ request }) => {
 test('dashboard shell loads, connects to the API and renders the Cost tab with not-fetched rows and stub tabs', async ({ page, request }) => {
   const config = await (await request.get('/api/v1/config')).json();
 
-  await page.goto('/#cost');
+  await page.goto('/app#cost');
   await expect(page.locator('body')).toHaveAttribute('data-cloud0-ui', 'real');
   await expect(page.getByRole('heading', { level: 1, name: 'cloud0' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Cost' })).toHaveAttribute('href', '#cost');
@@ -45,7 +45,7 @@ test('dashboard shell loads, connects to the API and renders the Cost tab with n
   await expect(page.getByTestId('cost-table').locator('thead')).toContainText('(stub)');
 
   // Every tab except Vendors is a real panel (never a stub); Vendors is the one labelled stub (Phase 4).
-  for (const id of ['metrics', 'errors', 'month', 'limits', 'alerts', 'incidents', 'budgets', 'attribution', 'targets', 'rightsizing']) {
+  for (const id of ['metrics', 'errors', 'month', 'limits', 'alerts', 'incidents', 'budgets', 'attribution', 'targets', 'rightsizing', 'access-requests']) {
     await page.getByTestId(`nav-tab-${id}`).click();
     await expect(page.getByTestId('active-panel')).toHaveAttribute('data-tab', id);
     await expect(page.getByTestId('stub-panel')).toHaveCount(0);

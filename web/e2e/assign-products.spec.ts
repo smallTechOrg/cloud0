@@ -6,7 +6,7 @@ import { expect, test } from '@playwright/test';
 // but NEVER clicked, so this test cannot change any label in GCP.
 
 test('Assign products: select → assign (rule) → coverage moves → label preview (no write)', async ({ page }) => {
-  await page.goto('/#cost');
+  await page.goto('/app#cost');
   await expect(page.getByTestId('api-status')).toContainText('connected', { timeout: 15_000 });
   await page.getByTestId('refresh-week').click();
   await expect(page.getByTestId('refresh-week')).toBeEnabled({ timeout: 120_000 });
