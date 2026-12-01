@@ -123,7 +123,7 @@ func TestMigrate_0008DownAndUpAgain(t *testing.T) {
 		t.Fatal("access_requests survived the down migration")
 	}
 	applied, err := s.Migrate(ctx)
-	if err != nil || len(applied) != 1 || applied[0].Source != "0008_access_requests.sql" {
+	if err != nil || len(applied) != 2 || applied[0].Source != "0008_access_requests.sql" || applied[1].Source != "0009_anomaly_reviews.sql" {
 		t.Fatalf("up again: %+v %v", applied, err)
 	}
 	if _, err := InsertAccessRequest(ctx, s.DB, NewAccessRequest{CreatedAt: testNow, Name: "N", Email: "e@example.com", IPHash: "h"}); err != nil {

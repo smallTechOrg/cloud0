@@ -70,6 +70,15 @@ Nobody without a cloud0 role gets in (Zer0 shows "You don't have access"); role 
 
 **MCP.** Every `tools/call` on `POST /mcp` must carry, next to the bearer token, a valid `X-Zer0-Identity` header from Zer0 (`spec/mcp.md → Identity`): read tools need `viewer`. A call without it is refused.
 
+Write tools (`spec/mcp.md → Write tools`) have no `readOnlyHint`, so Zer0 asks the person to confirm in Slack before calling them; each result says what changed and links into cloud0, and each call writes one `mcp write` audit log line (sub, tool, Slack asker, ids; never tokens or note text):
+
+| Tool | Role | Does |
+|---|---|---|
+| `set_week_note` | editor | Add, append to, replace or delete (empty `note`) a week's note — same code as the Cost tab. |
+| `review_anomaly` | editor | Acknowledge, dismiss or reopen an anomaly flag (a week, or a service in it); `get_anomalies` shows the review. Stored in `anomaly_reviews` (migration 0009). |
+| `refresh_week` | admin | Re-fetch one week from BigQuery now. At most one refresh every 15 minutes (any refresh counts) and never while one runs. |
+| `propose_alert_change` | admin | Enable or disable a cloud0-managed alert policy by opening a pull request on the infra repo (needs `CLOUD0_IAC_REPO` and the GitHub App); returns the PR link. |
+
 **Register in Zer0:** client id `cloud0`, its client secret (into the `CLOUD0_ZER0_CLIENT_SECRET` repository secret), and the exact redirect URI **`https://cloud0.smalltech.in/auth/zer0/callback`** (`CLOUD0_PUBLIC_URL` + `/auth/zer0/callback`).
 
 ## 1. Configure
@@ -112,7 +121,7 @@ cp .env.example .env
 | `CLOUD0_JOBS_AUDIENCE` | no | unset | Audience(s), comma-separated, the Google OIDC ID token of a scheduled job must carry (`POST /api/jobs/spend-check`, `POST /api/jobs/refresh`). |
 | `CLOUD0_JOBS_INVOKERS` | no | unset | Comma-separated service-account emails allowed to call `/api/jobs/*`. Either unset = jobs answer `503 jobs_not_configured`. |
 | `CLOUD0_LABELS_CREDENTIALS` | no | unset | Absolute path to the **labels-writer** service-account key (a third, separate account; see "Assign products and labels"). Unset = the Attribution tab still assigns products with cloud0 rules and shows `gcloud` / Terraform for labels, but cannot write them. Secret: keep the key outside the repo. |
-| `CLOUD0_MCP_TOKEN` | no | unset | Bearer token(s), comma-separated, for the read-only MCP endpoint `POST /mcp` used by the Zer0 master agent (see `spec/mcp.md`). Unset/empty = endpoint disabled (always 401). The route bypasses the sign-in gate but never the token check, and every tool call also needs a valid `X-Zer0-Identity`. Secret: generate with `openssl rand -hex 32`. |
+| `CLOUD0_MCP_TOKEN` | no | unset | Bearer token(s), comma-separated, for the MCP endpoint `POST /mcp` used by the Zer0 master agent (see `spec/mcp.md`). Unset/empty = endpoint disabled (always 401). The route bypasses the sign-in gate but never the token check, and every tool call also needs a valid `X-Zer0-Identity`. Secret: generate with `openssl rand -hex 32`. |
 | `CLOUD0_PUBLIC_URL` | yes (to serve) | unset | The address people open cloud0 at; the Zer0 redirect URI is `CLOUD0_PUBLIC_URL/auth/zer0/callback`, e.g. `https://cloud0.example.com` (absolute http(s) URL, no query or fragment; a trailing `/` is dropped). MCP results link to the dashboard with it (`url`). The deploy reads it from the `CLOUD0_PUBLIC_URL` repository secret (the repo is public). |
 | `CLOUD0_ZER0_ISSUER` | yes (to serve) | unset | Zer0's public base URL, exactly its `iss` (https; http only for localhost). Verifies sign-in ID tokens and `X-Zer0-Identity` on `/mcp`. Keys come from its OIDC discovery and JWKS (cached ≤ 1 h). |
 | `CLOUD0_ZER0_TENANT` | yes (to serve) | unset | The Zer0 tenant slug this cloud0 serves (e.g. `smalltech`); tokens for any other tenant are refused. |

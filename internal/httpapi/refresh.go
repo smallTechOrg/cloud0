@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"time"
@@ -85,28 +86,9 @@ func (d Deps) handleRefresh(w http.ResponseWriter, r *http.Request) *APIError {
 			return aerr
 		}
 	}
-	if d.Refresh == nil {
-		return ErrInternal(errors.New("refresh runner not configured"))
-	}
-
-	res, err := d.Refresh.RunRequest(r.Context(), refresh.Request{Mode: mode, Week: week, Month: month})
-	switch {
-	case errors.Is(err, refresh.ErrBusy):
-		return (&APIError{Status: http.StatusConflict, Code: "refresh_in_progress", Message: "Another refresh is already running."}).
-			WithHint("Wait for the current refresh to finish, then retry.")
-	case errors.Is(err, refresh.ErrInvalidMode):
-		return ErrInvalidRequest(`The mode field must be "week", "month" or "all".`)
-	case errors.Is(err, refresh.ErrInvalidMonth):
-		return errInvalidMonth(month.String())
-	case errors.Is(err, refresh.ErrMonthOutOfRange):
-		return errMonthOutOfRange("The month " + month.String() + " is after the current month " + monthcost.Of(d.now()).String() + ".")
-	case errors.Is(err, refresh.ErrInvalidWeek):
-		_, aerr := parseWeek("invalid")
+	res, aerr := d.runRefresh(r.Context(), refresh.Request{Mode: mode, Week: week, Month: month})
+	if aerr != nil {
 		return aerr
-	case errors.Is(err, refresh.ErrWeekOutOfRange):
-		return errWeekOutOfRange("The requested week is outside " + d.Config.FirstWeek.String() + ".." + d.Refresh.Current().String() + ".")
-	case err != nil:
-		return ErrInternal(err)
 	}
 
 	run := res.Run.WithoutSQL()
@@ -118,6 +100,35 @@ func (d Deps) handleRefresh(w http.ResponseWriter, r *http.Request) *APIError {
 		MonthSnapshots:  monthSummaries(res.MonthSnapshots),
 	})
 	return nil
+}
+
+// runRefresh runs one refresh and maps the runner's errors to the envelope.
+// Shared by POST /refresh and the MCP refresh_week tool.
+func (d Deps) runRefresh(ctx context.Context, req refresh.Request) (refresh.Result, *APIError) {
+	if d.Refresh == nil {
+		return refresh.Result{}, ErrInternal(errors.New("refresh runner not configured"))
+	}
+
+	res, err := d.Refresh.RunRequest(ctx, req)
+	switch {
+	case errors.Is(err, refresh.ErrBusy):
+		return refresh.Result{}, (&APIError{Status: http.StatusConflict, Code: "refresh_in_progress", Message: "Another refresh is already running."}).
+			WithHint("Wait for the current refresh to finish, then retry.")
+	case errors.Is(err, refresh.ErrInvalidMode):
+		return refresh.Result{}, ErrInvalidRequest(`The mode field must be "week", "month" or "all".`)
+	case errors.Is(err, refresh.ErrInvalidMonth):
+		return refresh.Result{}, errInvalidMonth(req.Month.String())
+	case errors.Is(err, refresh.ErrMonthOutOfRange):
+		return refresh.Result{}, errMonthOutOfRange("The month " + req.Month.String() + " is after the current month " + monthcost.Of(d.now()).String() + ".")
+	case errors.Is(err, refresh.ErrInvalidWeek):
+		_, aerr := parseWeek("invalid")
+		return refresh.Result{}, aerr
+	case errors.Is(err, refresh.ErrWeekOutOfRange):
+		return refresh.Result{}, errWeekOutOfRange("The requested week is outside " + d.Config.FirstWeek.String() + ".." + d.Refresh.Current().String() + ".")
+	case err != nil:
+		return refresh.Result{}, ErrInternal(err)
+	}
+	return res, nil
 }
 
 func metricSummaries(in []store.MetricSnapshot) []metricSnapshotSummary {
