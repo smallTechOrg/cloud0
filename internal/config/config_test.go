@@ -140,6 +140,9 @@ func TestLoad_RejectsInvalidValues(t *testing.T) {
 		{"currency symbol", "CLOUD0_CURRENCY", "₹"},
 		{"e2e port bad", "CLOUD0_E2E_PORT", "99999"},
 		{"database URL not Postgres", "CLOUD0_DATABASE_URL", "mysql://u:p@h/db"},
+		{"public URL without scheme", "CLOUD0_PUBLIC_URL", "cloud0.example.com"},
+		{"public URL not http", "CLOUD0_PUBLIC_URL", "ftp://cloud0.example.com"},
+		{"public URL with fragment", "CLOUD0_PUBLIC_URL", "https://cloud0.example.com/#cost"},
 		{"Postgres URL in the SQLite path", "CLOUD0_DB_PATH", "postgres://u:placeholder@h:5432/db"},
 	}
 	for _, c := range cases {
@@ -326,6 +329,29 @@ func TestLoad_IaCValidation(t *testing.T) {
 		var ve *ValidationError
 		if !errors.As(err, &ve) || !strings.Contains(err.Error(), k) {
 			t.Errorf("%s=%q: err = %v", k, v, err)
+		}
+	}
+}
+
+func TestLoad_PublicURLIsOptionalAndNormalised(t *testing.T) {
+	cfg, err := Load(env(minimal()))
+	if err != nil || cfg.PublicURL != "" {
+		t.Fatalf("unset: %q, %v", cfg.PublicURL, err)
+	}
+	for in, want := range map[string]string{
+		"https://cloud0.example.com":       "https://cloud0.example.com",
+		" https://cloud0.example.com/ ":    "https://cloud0.example.com",
+		"http://localhost:8087":            "http://localhost:8087",
+		"https://tools.example.com/cloud0": "https://tools.example.com/cloud0",
+	} {
+		m := minimal()
+		m["CLOUD0_PUBLIC_URL"] = in
+		cfg, err := Load(env(m))
+		if err != nil || cfg.PublicURL != want {
+			t.Errorf("%q: got %q, %v; want %q", in, cfg.PublicURL, err, want)
+		}
+		if cfg.Redacted()["public_url"] != want {
+			t.Errorf("%q: Redacted public_url = %v", in, cfg.Redacted()["public_url"])
 		}
 	}
 }

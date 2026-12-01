@@ -6,6 +6,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"regexp"
 	"strconv"
@@ -130,6 +131,10 @@ type Config struct {
 	// may call the read-only MCP endpoint POST /mcp. Empty = endpoint disabled
 	// (always 401).
 	MCPTokens []string
+	// PublicURL (CLOUD0_PUBLIC_URL) is the address people open cloud0 at, with
+	// no trailing slash (https://cloud0.example.com). MCP results link to the
+	// dashboard with it; empty = results carry no `url`.
+	PublicURL string
 
 	// Test-only knobs, read here so every variable has one home.
 	SmokeWeek isoweek.Week
@@ -259,6 +264,13 @@ func Load(getenv func(string) string) (Config, error) {
 	errs = append(errs, loadIaC(get, &cfg)...)
 
 	cfg.MCPTokens = splitList(get("CLOUD0_MCP_TOKEN"))
+	cfg.PublicURL = strings.TrimRight(get("CLOUD0_PUBLIC_URL"), "/")
+	if cfg.PublicURL != "" {
+		u, perr := url.Parse(cfg.PublicURL)
+		if perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
+			errs = append(errs, &ValidationError{"CLOUD0_PUBLIC_URL", "must be an absolute http(s) URL without query or fragment, like https://cloud0.example.com"})
+		}
+	}
 	cfg.JobsAudiences = splitList(get(EnvJobsAudience))
 	cfg.JobsInvokers = splitList(get(EnvJobsInvokers))
 	for _, e := range cfg.JobsInvokers {
@@ -319,6 +331,7 @@ func (c Config) Redacted() map[string]any {
 		"jobs_audience_set":     len(c.JobsAudiences) > 0,
 		"jobs_invokers":         len(c.JobsInvokers),
 		"mcp_enabled":           len(c.MCPTokens) > 0,
+		"public_url":            c.PublicURL,
 		"openrouter_api_key":    orKey,
 		"password":              password,
 		"llm_model":             c.LLMModel,

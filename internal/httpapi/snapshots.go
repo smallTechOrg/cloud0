@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"strconv"
 
@@ -28,20 +30,31 @@ func (d Deps) handleSnapshot(w http.ResponseWriter, r *http.Request) *APIError {
 	if aerr != nil {
 		return aerr
 	}
-	snap, err := store.GetSnapshot(ctx, d.Store.DB, id)
+	detail, err := d.snapshotDetail(ctx, id)
 	if err != nil {
 		return storeErr(err, "No snapshot with id "+strconv.FormatInt(id, 10)+".")
 	}
+	writeJSON(w, http.StatusOK, detail)
+	return nil
+}
+
+// snapshotDetail is a snapshot's provenance: the fetch, the BigQuery job that
+// produced it and the projects it covers. store.ErrNotFound when the snapshot
+// does not exist.
+func (d Deps) snapshotDetail(ctx context.Context, id int64) (costtable.SnapshotDetail, error) {
+	snap, err := store.GetSnapshot(ctx, d.Store.DB, id)
+	if err != nil {
+		return costtable.SnapshotDetail{}, err
+	}
 	src, err := store.GetRunSource(ctx, d.Store.DB, snap.RunSourceID)
 	if err != nil {
-		return ErrInternal(err)
+		return costtable.SnapshotDetail{}, fmt.Errorf("snapshot %d: %v", id, err) // not ErrNotFound: the snapshot exists
 	}
 	projects, err := store.SnapshotProjects(ctx, d.Store.DB, id)
 	if err != nil {
-		return ErrInternal(err)
+		return costtable.SnapshotDetail{}, err
 	}
-	writeJSON(w, http.StatusOK, costtable.Provenance(snap, src, projects, d.now(), d.settle()))
-	return nil
+	return costtable.Provenance(snap, src, projects, d.now(), d.settle()), nil
 }
 
 func (d Deps) handleBreakdown(w http.ResponseWriter, r *http.Request) *APIError {

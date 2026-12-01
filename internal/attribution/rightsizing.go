@@ -205,15 +205,26 @@ func rsIsCloudRun(service string) bool {
 	return strings.Contains(strings.ToLower(service), "cloud run")
 }
 
+// CloudRunResource names the Cloud Run service (or job) a billing row belongs
+// to: the last segment of resource.name on a Cloud Run row. ok is false for
+// rows of other services and for Cloud Run rows without a resource name.
+func CloudRunResource(service, resourceName string) (name string, ok bool) {
+	if !rsIsCloudRun(service) || resourceName == "" {
+		return "", false
+	}
+	return rsLastSegment(resourceName), true
+}
+
 func detectCloudRun(in RightsizingInput, win rsWindow) []Candidate {
 	type agg struct{ idle, total float64 }
 	perWeek := func(rows []CostRow) map[string]*agg {
 		m := map[string]*agg{}
 		for _, r := range rows {
-			if !rsIsCloudRun(r.Service) || r.ResourceName == "" {
+			name, ok := CloudRunResource(r.Service, r.ResourceName)
+			if !ok {
 				continue
 			}
-			k := rsKey(r.ProjectID, rsLastSegment(r.ResourceName))
+			k := rsKey(r.ProjectID, name)
 			a := m[k]
 			if a == nil {
 				a = &agg{}

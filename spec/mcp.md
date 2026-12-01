@@ -16,25 +16,73 @@ Contract mirrors tools0's `spec/mcp.md`. Code: `internal/httpapi/mcp.go`.
 
 ## Read-only, snapshots only
 
-Tools read stored snapshots and notes through the same store/`costtable` code as the REST API. They never query
-BigQuery, never refresh and never write (no note editing, no settings). The newest week may therefore be partial or
-stale; each result reports `snapshot.fetched_at`, `week_status` and `snapshot.stale`. Money is net of credits unless
-a field says otherwise, in the dashboard currency (`CLOUD0_CURRENCY`; the `abs_usd` threshold key is a legacy name).
+Tools read stored snapshots and notes through the same store/`costtable`/`attribution` code as the REST API
+(`costInput`, `weeklyByTable`, `snapshotDetail` are shared with the handlers). They never query BigQuery, never
+refresh and never write (no note editing, no settings). The newest week may therefore be partial or stale. Money is
+net of credits unless a field says otherwise, in the dashboard currency (`CLOUD0_CURRENCY`; the `abs_usd` threshold
+key is a legacy name).
+
+## On every result
+
+- **`url`**: absolute link to the dashboard page for the result, built from `CLOUD0_PUBLIC_URL`
+  (`<CLOUD0_PUBLIC_URL>/#cost`). Omitted when the variable is unset, and on `isError` results. The web UI is one
+  page with hash tabs (`web/src/lib/tabs.ts`); the week, scope, cost view and drill-down are in-page state, so the
+  link opens the Cost tab and cannot pre-select a week, service or drill-down. All current tools link to `#cost`
+  (notes are edited there too).
+- **Provenance**: every week in a cost result has `week_status` and `snapshot` {id, fetched_at, status_at_fetch,
+  run_id, row_count, stale}; `snapshot` is null and `available` false when the week was never fetched. Single-week
+  results (`get_weekly_costs`, `get_cost_breakdown`, `get_top_movers`) add to `snapshot`: `projects` (max 50),
+  `formula`, `all_projects_total` {net, gross, credits} (unscoped) and `source` {name, job_id, bytes_processed,
+  bytes_billed, cache_hit} of the BigQuery job that the refresh ran. The SQL text is not returned.
+- **Credits**: every cost cell has `net`, `gross`, `credits` (credits ≤ 0). Single-week results add `credits`
+  {gross, credits, net, credits_pct_of_gross, most_credited (max 10, most negative first)}. Snapshots store one
+  credits sum per row, not `credits.type`, so there is no split by kind of credit (committed use, free tier, promotion).
 
 ## Tools
 
 All declare `annotations: {readOnlyHint: true}` and an `inputSchema`. Results carry `structuredContent` and the same
-JSON as a text block. Bad arguments, unknown weeks or scopes are `isError: true` results; an unknown tool name is a
-JSON-RPC `-32602`. Unknown arguments are ignored.
+JSON as a text block. Bad arguments, unknown weeks, scopes or names are `isError: true` results; an unknown tool name
+is a JSON-RPC `-32602`. Unknown arguments are ignored. Descriptions are written for Zer0's model: what the tool
+returns, when to use it (and which tool to use instead), and that the result has a dashboard link.
 
 | Tool | Arguments | Result |
 |---|---|---|
-| `list_weeks` | `from`, `to` (ISO weeks), `limit` (1-60, default 12), `scope` | `weeks` (newest first): week, dates, `week_status`, `available`, `snapshot` {id, fetched_at, status_at_fetch, row_count, stale}, `total` {net, gross, credits, delta, flagged}, `pct_change`, `flagged` |
-| `get_weekly_costs` | `week` (required), `scope` | week header plus `services` (largest net first, max 40; net/gross/credits/delta/flagged), `thresholds`, `note` |
+| `list_weeks` | `from`, `to` (ISO weeks), `limit` (1-60, default 12), `scope` | `weeks` (newest first): week, dates, `week_status`, `available`, `snapshot`, `total` {net, gross, credits, delta_abs, delta_pct, flagged}, `pct_change`, `flagged` |
+| `get_weekly_costs` | `week` (required), `scope` | week header plus `services` (largest net first, max 40; net/gross/credits/delta/flagged), `credits`, `thresholds`, `note` |
+| `get_cost_breakdown` | `week` (default: last complete week), `by`, `service`, `sku`, `label_key`, `scope`, `top` (1-50, default 20) | week header (`total` = what was counted, after filters) plus `items` (largest net first; `name`, qualifiers, net/gross/credits/delta/flagged), `item_count`, `items_truncated`, `other` {count, net, gross, credits} for the items beyond `top`, `credits`, `filter`, `thresholds` |
+| `get_cost_trend` | `name` (required), `by`, `service`, `sku`, `label_key`, `from`, `to`, `limit`, `scope` | `item`, `points` (newest first: week, dates, `week_status`, `available`, `snapshot`, net/gross/credits/delta/flagged; a fetched week without cost for the item is 0, an unfetched week has no numbers), `summary` {weeks_with_data, total, average_net, min, max, change {from_week, to_week, abs, pct}} |
+| `get_top_movers` | `week` (default: last complete week), `by`, `service`, `sku`, `label_key`, `scope`, `top` (1-20, default 5), `min_change` (≥ 0) | week header plus `previous_week` {week, available, snapshot}, `top_by_abs`, `top_by_pct` (each mover: `name`, net, `previous_net`, delta_abs, delta_pct, flagged, `new`, `gone`), `mover_count`, `credits` |
 | `get_anomalies` | `from`, `to`, `limit`, `scope` | `flagged_weeks` (newest first) with `flagged_services`, `thresholds`, `weeks_checked` |
 | `get_notes` | `from`, `to`, `limit` | `notes` [{week, note (max 2000 chars), truncated}] |
 
-Ranges are bounded to 60 weeks; `scope` is `all` (default) or a configured project id.
+Ranges are bounded to 60 weeks; `scope` is `all` (default) or a configured project id. A week without a snapshot is
+not an error: the result has `available: false`, empty lists and a `message`. `get_top_movers` compares with the
+previous ISO week's latest snapshot; without one the lists are empty and `message` says so. Movers that were 0 the week
+before have no percentage: they are `new` and appear only in `top_by_abs`.
+
+### Dimensions (`by`)
+
+Only what the snapshot rows store (`snapshot_rows`: project, service, SKU, resource name, labels, gross, credits, net
+per ISO week). Each dimension is turned into a Cost-table-shaped table by `costtable`, so totals, deltas and anomaly
+flags follow the same rules as the dashboard.
+
+| `by` | Groups by | Notes |
+|---|---|---|
+| `service` (default) | Cost-table column (the configured layout, else one per `service.description`) | names also match the raw service descriptions a column aggregates |
+| `project` | `project_id` | |
+| `sku` | service + SKU description | item has `service` |
+| `resource` | project + `resource.name`; rows without one are `(unattributed)` | item has `project` |
+| `cloud_run_service` | project + last segment of `resource.name` on Cloud Run rows (`attribution.CloudRunResource`, as the rightsizing check does) | services and jobs; Cloud Run rows without a resource name are left out; item has `project` |
+| `product`, `environment` | cloud0's attribution: label and rule engine plus the stored `(shared)` allocation mode, as `GET /cost/by-product/weeks` | item has `kind` (product, environment, shared, unattributed); `isError` when attribution is not wired |
+| `label` | raw value of the GCP label `label_key` (e.g. `app`, `product`, `env`) | unlabelled cost is `(no label)`; `labels_captured` false when the snapshot has no labels stored |
+
+`service` and `sku` filter rows first (case-insensitive) and work with `project`, `sku`, `resource`,
+`cloud_run_service` and `label`; with other `by` values they are an error rather than being silently ignored. An
+unknown service or SKU filter, and an unknown `name` in `get_cost_trend`, is an `isError` that lists the known names
+(max 40). A name that matches several items (the same resource name in two projects) is an error asking for `scope`.
+
+Not available, because snapshots do not store it: credits by type, cost by region/location, per-day values (the daily
+rows exist but MCP is weekly), and anything below the resource name (Cloud Run revisions).
 
 ## Identity and visibility
 

@@ -32,6 +32,16 @@ const (
 	mcpDefaultWeeks    = 12
 	mcpMaxServices     = 40
 	mcpMaxNoteChars    = 2000
+	mcpDefaultItems    = 20 // get_cost_breakdown `top`
+	mcpMaxItems        = 50
+	mcpDefaultMovers   = 5 // get_top_movers `top`
+	mcpMaxMovers       = 20
+	mcpMaxCredited     = 10
+	mcpMaxProjects     = 50
+	// mcpPageCost is the dashboard tab every cost result links to. The UI
+	// routes are hash tabs on one page (web/src/lib/tabs.ts); week, scope and
+	// drill-down are in-page state, so a link cannot select them.
+	mcpPageCost = "cost"
 )
 
 var mcpProtocols = map[string]bool{"2025-06-18": true, "2025-03-26": true}
@@ -127,7 +137,7 @@ func (d Deps) mcpHandler() http.Handler {
 				"protocolVersion": ver,
 				"capabilities":    map[string]any{"tools": map[string]any{}},
 				"serverInfo":      map[string]any{"name": "cloud0", "version": d.Version},
-				"instructions":    "cloud0 is the GCP cloud-cost dashboard. All tools are read-only and answer from stored weekly snapshots.",
+				"instructions":    "cloud0 is the GCP cloud-cost dashboard. All tools are read-only and answer from stored weekly snapshots; each cost result says which snapshot it came from (snapshot.fetched_at) and, when cloud0 knows its public address, carries `url`, a link to the dashboard page to share with people.",
 			}, nil)
 		case "ping":
 			writeRPC(w, http.StatusOK, req.ID, map[string]any{}, nil)
@@ -187,6 +197,9 @@ func (d Deps) mcpCall(w http.ResponseWriter, ctx context.Context, req rpcRequest
 		writeRPC(w, http.StatusOK, req.ID, mcpToolError("internal error reading cloud0 data"), nil)
 		return
 	}
+	if u := d.mcpURL(tool.page); u != "" {
+		out["url"] = u
+	}
 	text, _ := json.Marshal(out)
 	writeRPC(w, http.StatusOK, req.ID, map[string]any{
 		"content":           []map[string]any{{"type": "text", "text": string(text)}},
@@ -206,6 +219,7 @@ func (e mcpUserError) Error() string { return string(e) }
 type mcpTool struct {
 	name, description string
 	schema            map[string]any
+	page              string // dashboard tab the result links to (mcpURL)
 	run               func(d Deps, ctx context.Context, args map[string]any) (map[string]any, error)
 }
 
@@ -222,37 +236,82 @@ var (
 	propScope = strProp(`"all" (default) or one configured GCP project id.`)
 	propLimit = map[string]any{"type": "integer", "minimum": 1, "maximum": mcpMaxWeeks,
 		"description": fmt.Sprintf("Number of weeks when `from` is omitted (default %d, max %d).", mcpDefaultWeeks, mcpMaxWeeks)}
+	propWeekOpt = strProp("ISO week, e.g. 2026-W43. Default: the last complete week.")
+	propBy      = map[string]any{"type": "string", "enum": mcpDims,
+		"description": "What to group by (default service). service = GCP service; project = GCP project; sku = billing SKU; resource = billed resource name; cloud_run_service = Cloud Run service or job; product / environment = cloud0's attribution (labels plus rules, as on the dashboard); label = the raw value of one GCP label, named by `label_key`."}
+	propService  = strProp("Only count this GCP service (name as returned by get_weekly_costs, e.g. Compute Engine). Allowed with by = project, sku, resource, cloud_run_service or label.")
+	propSKU      = strProp("Only count this SKU (name as returned with by=sku). Allowed with the same `by` values as `service`.")
+	propLabelKey = strProp("GCP label key to group by when by=label, e.g. app, product or env.")
 )
 
-const mcpCommon = " Data is the stored weekly snapshot (net of credits, in the dashboard currency); this never queries BigQuery or refreshes, so the newest week may be partial or stale (see snapshot.stale)."
+func propTop(def, max int, what string) map[string]any {
+	return map[string]any{"type": "integer", "minimum": 1, "maximum": max,
+		"description": fmt.Sprintf("How many %s to return (default %d, max %d).", what, def, max)}
+}
+
+func required(s map[string]any, keys ...string) map[string]any {
+	s["required"] = keys
+	return s
+}
+
+const (
+	mcpCommon = " Data is the stored weekly snapshot (net of credits, in the dashboard currency); this never queries BigQuery or refreshes, so the newest week may be partial or stale (see snapshot.fetched_at and snapshot.stale)."
+	mcpLink   = " The result includes `url`, a link to the cloud0 dashboard Cost page: give it to people who want to look themselves (they pick the week on the page)."
+)
 
 var mcpTools = []mcpTool{
 	{
 		name:        "list_weeks",
-		description: "Use for questions about Google Cloud (GCP) spend over time: lists ISO weeks with total net cost, % change vs the previous week, anomaly flag, and snapshot freshness (fetched_at, week status, stale). Start here to see trends or which weeks have data. For one week's per-service breakdown use get_weekly_costs. Not for docs/knowledge (tools0) or other agents." + mcpCommon,
+		description: "Use for questions about Google Cloud (GCP) spend over time: lists ISO weeks with total net cost, gross and credits, % change vs the previous week, anomaly flag, and snapshot freshness (fetched_at, week status, stale). Start here to see the overall trend or which weeks have data. For one week's per-service breakdown use get_weekly_costs; for one service or product over time use get_cost_trend. Not for docs/knowledge (tools0) or other agents." + mcpCommon + mcpLink,
 		schema:      objSchema(map[string]any{"from": propFrom, "to": propTo, "limit": propLimit, "scope": propScope}),
+		page:        mcpPageCost,
 		run:         mcpListWeeks,
 	},
 	{
 		name:        "get_weekly_costs",
-		description: "Use to answer 'what did we spend on GCP in week X and on which services': per-service net/gross/credits with change vs the previous week and anomaly flags for one ISO week, plus the week total and any note. Services are sorted by net cost, largest first." + mcpCommon,
-		schema: func() map[string]any {
-			s := objSchema(map[string]any{"week": strProp("ISO week, e.g. 2026-W43 (required)."), "scope": propScope})
-			s["required"] = []string{"week"}
-			return s
-		}(),
-		run: mcpWeeklyCosts,
+		description: "Use to answer 'what did we spend on GCP in week X and on which services': per-service net/gross/credits with change vs the previous week and anomaly flags for one ISO week, plus the week total, a credits summary (how much credits took off, and the most credited services), the snapshot's provenance (when it was fetched, by which BigQuery job, for which projects) and any note. Services are sorted by net cost, largest first. For a finer split (project, SKU, resource, Cloud Run service, product, environment, label) use get_cost_breakdown." + mcpCommon + mcpLink,
+		schema:      required(objSchema(map[string]any{"week": strProp("ISO week, e.g. 2026-W43 (required)."), "scope": propScope}), "week"),
+		page:        mcpPageCost,
+		run:         mcpWeeklyCosts,
+	},
+	{
+		name:        "get_cost_breakdown",
+		description: "Use to split one week's GCP cost more finely than by service: `by` = project, sku, resource, cloud_run_service, product, environment or label (with `label_key`, e.g. app). Answers 'which project / SKU / Cloud Run service / product cost the most in week X' and 'what is inside Compute Engine' (by=sku with service=Compute Engine, then by=resource with service and sku). Returns the items largest net first, each with net/gross/credits and the change vs the previous week, the total of what was counted, a credits summary and the snapshot's provenance. Items beyond `top` are summed in `other`. Product and environment follow cloud0's attribution rules; label reads the raw GCP label and puts unlabelled cost under (no label)." + mcpCommon + mcpLink,
+		schema: objSchema(map[string]any{"week": propWeekOpt, "by": propBy, "service": propService, "sku": propSKU, "label_key": propLabelKey,
+			"scope": propScope, "top": propTop(mcpDefaultItems, mcpMaxItems, "items")}),
+		page: mcpPageCost,
+		run:  mcpCostBreakdown,
+	},
+	{
+		name:        "get_cost_trend",
+		description: "Use to follow ONE thing across weeks: 'how has Cloud SQL / product X / project Y / the api Cloud Run service cost changed over the last N weeks'. `name` is the item (a service by default; set `by` for a product, environment, project, SKU, resource, Cloud Run service or label value). Returns one point per week, newest first, with net/gross/credits, change vs the previous week, anomaly flag and the snapshot each number came from, plus a summary (total, average, min, max, change from the first to the last week with data). If the name is unknown the error lists the names that exist. For the whole account's trend use list_weeks." + mcpCommon + mcpLink,
+		schema: required(objSchema(map[string]any{"name": strProp("The item to follow, e.g. Cloud SQL (required). Names are those returned by get_weekly_costs / get_cost_breakdown; case does not matter."),
+			"by": propBy, "service": propService, "sku": propSKU, "label_key": propLabelKey,
+			"from": propFrom, "to": propTo, "limit": propLimit, "scope": propScope}), "name"),
+		page: mcpPageCost,
+		run:  mcpCostTrend,
+	},
+	{
+		name:        "get_top_movers",
+		description: "Use to explain why a week's GCP bill changed: 'what went up or down the most in week X'. Compares one week with the week before and returns two lists: top_by_abs (largest absolute change in net cost) and top_by_pct (largest percentage change; items that were 0 the week before have no percentage and appear only in top_by_abs, marked new). Each mover has net, previous_net, delta_abs, delta_pct and the anomaly flag. Movers are services by default; set `by` for projects, SKUs, resources, Cloud Run services, products, environments or a label. `min_change` drops movers whose absolute change is smaller (useful to keep tiny items out of the percentage list)." + mcpCommon + mcpLink,
+		schema: objSchema(map[string]any{"week": propWeekOpt, "by": propBy, "service": propService, "sku": propSKU, "label_key": propLabelKey,
+			"scope": propScope, "top": propTop(mcpDefaultMovers, mcpMaxMovers, "movers per list"),
+			"min_change": map[string]any{"type": "number", "minimum": 0, "description": "Ignore movers whose absolute change is below this amount (default 0)."}}),
+		page: mcpPageCost,
+		run:  mcpTopMovers,
 	},
 	{
 		name:        "get_anomalies",
-		description: "Use to find unusual GCP cost: weeks (and the services inside them) flagged because the week-over-week change exceeded the configured percent and absolute thresholds. Returns only flagged weeks, newest first, with the thresholds used." + mcpCommon,
+		description: "Use to find unusual GCP cost: weeks (and the services inside them) flagged because the week-over-week change exceeded the configured percent and absolute thresholds. Returns only flagged weeks, newest first, with the thresholds used and each week's snapshot. To see every change in one week, flagged or not, use get_top_movers." + mcpCommon + mcpLink,
 		schema:      objSchema(map[string]any{"from": propFrom, "to": propTo, "limit": propLimit, "scope": propScope}),
+		page:        mcpPageCost,
 		run:         mcpAnomalies,
 	},
 	{
 		name:        "get_notes",
-		description: "Use to read the human notes (annotations) people attached to weeks of the GCP cost dashboard, usually explaining a spike or a one-off. Returns only weeks that have a note, newest first.",
+		description: "Use to read the human notes (annotations) people attached to weeks of the GCP cost dashboard, usually explaining a spike or a one-off. Returns only weeks that have a note, newest first." + mcpLink,
 		schema:      objSchema(map[string]any{"from": propFrom, "to": propTo, "limit": propLimit}),
+		page:        mcpPageCost,
 		run:         mcpNotes,
 	},
 }
@@ -271,16 +330,60 @@ func argString(args map[string]any, key string) (string, error) {
 	return strings.TrimSpace(s), nil
 }
 
-func argLimit(args map[string]any) (int, error) {
-	v, ok := args["limit"]
+// argInt reads an optional integer argument bounded to 1..max.
+func argInt(args map[string]any, key string, def, max int) (int, error) {
+	v, ok := args[key]
 	if !ok || v == nil {
-		return mcpDefaultWeeks, nil
+		return def, nil
 	}
 	f, ok := v.(float64)
-	if !ok || f != float64(int(f)) || f < 1 || f > mcpMaxWeeks {
-		return 0, mcpUserError(fmt.Sprintf("limit must be an integer from 1 to %d", mcpMaxWeeks))
+	if !ok || f != float64(int(f)) || f < 1 || f > float64(max) {
+		return 0, mcpUserError(fmt.Sprintf("%s must be an integer from 1 to %d", key, max))
 	}
 	return int(f), nil
+}
+
+func argLimit(args map[string]any) (int, error) {
+	return argInt(args, "limit", mcpDefaultWeeks, mcpMaxWeeks)
+}
+
+// mcpAPIErr turns a handler-layer error into a tool failure: 4xx (and "not
+// configured") messages are shown to the model, 500s stay internal.
+func mcpAPIErr(e *APIError) error {
+	if e.Status == http.StatusInternalServerError {
+		return e
+	}
+	return apiToUser(e)
+}
+
+// mcpURL is the absolute link to a dashboard tab, or "" when
+// CLOUD0_PUBLIC_URL is unset (results then carry no url).
+func (d Deps) mcpURL(page string) string {
+	if d.Config.PublicURL == "" || page == "" {
+		return ""
+	}
+	return d.Config.PublicURL + "/#" + page
+}
+
+// mcpWeek resolves the single `week` argument; when it is optional and
+// absent the last complete week is used (the first week if none is complete).
+func (d Deps) mcpWeek(args map[string]any, optional bool) (isoweek.Week, error) {
+	ws, err := argString(args, "week")
+	if err != nil {
+		return isoweek.Week{}, err
+	}
+	if ws == "" {
+		if !optional {
+			return isoweek.Week{}, mcpUserError("week is required, e.g. 2026-W43")
+		}
+		w := isoweek.LastComplete(d.now())
+		if isoweek.Compare(w, d.Config.FirstWeek) < 0 {
+			w = d.Config.FirstWeek
+		}
+		ws = w.String()
+	}
+	_, to, err := d.mcpRange(map[string]any{"from": ws, "to": ws})
+	return to, err
 }
 
 func apiToUser(e *APIError) error {
@@ -352,31 +455,11 @@ func (d Deps) mcpScope(args map[string]any) (string, error) {
 
 // mcpTable assembles the Cost table from stored snapshots, as handleCostTable does.
 func (d Deps) mcpTable(ctx context.Context, from, to isoweek.Week, scope string) (costtable.Table, error) {
-	latest, err := store.LatestPerWeek(ctx, d.Store.DB, from.Prev(), to)
+	in, err := d.costInput(ctx, from, to, scope, d.now())
 	if err != nil {
 		return costtable.Table{}, err
 	}
-	ids := make([]int64, 0, len(latest))
-	for _, s := range latest {
-		ids = append(ids, s.ID)
-	}
-	rows, err := store.RowsForSnapshots(ctx, d.Store.DB, ids, scope)
-	if err != nil {
-		return costtable.Table{}, err
-	}
-	notes, err := store.AnnotationsInRange(ctx, d.Store.DB, from, to)
-	if err != nil {
-		return costtable.Table{}, err
-	}
-	settings, err := store.GetThresholds(ctx, d.Store.DB)
-	if err != nil {
-		return costtable.Table{}, err
-	}
-	return costtable.Assemble(costtable.Input{
-		From: from, To: to, Latest: latest, Rows: rows, Annotations: notes,
-		Thresholds: costtable.ThresholdsFrom(settings), Scope: scope,
-		Now: d.now().Truncate(1e9), Settle: d.settle(),
-	})
+	return costtable.Assemble(in)
 }
 
 func truncRunes(s string, n int) (string, bool) {
@@ -390,7 +473,52 @@ func snapshotView(s *costtable.SnapshotRef) any {
 	if s == nil {
 		return nil
 	}
-	return map[string]any{"id": s.ID, "fetched_at": s.FetchedAt, "status_at_fetch": s.StatusAtFetch, "row_count": s.RowCount, "stale": s.Stale}
+	return map[string]any{"id": s.ID, "fetched_at": s.FetchedAt, "status_at_fetch": s.StatusAtFetch, "run_id": s.RunID, "row_count": s.RowCount, "stale": s.Stale}
+}
+
+// mcpProvenance is the snapshot object of a single-week result: snapshotView
+// plus where the numbers came from (the BigQuery job of the refresh that
+// stored them, the projects covered, the formula). The SQL text is left out.
+func (d Deps) mcpProvenance(ctx context.Context, s *costtable.SnapshotRef) (any, error) {
+	if s == nil {
+		return nil, nil
+	}
+	det, err := d.snapshotDetail(ctx, s.ID)
+	if err != nil {
+		return nil, err
+	}
+	m := snapshotView(s).(map[string]any)
+	projects := det.Projects
+	if len(projects) > mcpMaxProjects {
+		projects, m["projects_truncated"] = projects[:mcpMaxProjects], true
+	}
+	m["projects"], m["formula"] = projects, det.Formula
+	m["all_projects_total"] = map[string]any{"net": det.NetTotal, "gross": det.GrossTotal, "credits": det.CreditsTotal}
+	m["source"] = map[string]any{"name": det.Source.Source, "job_id": det.Source.JobID, "bytes_processed": det.Source.BytesProcessed,
+		"bytes_billed": det.Source.BytesBilled, "cache_hit": det.Source.CacheHit}
+	return m, nil
+}
+
+// creditsDetail summarises how much credits reduced a total and which items
+// (services, SKUs, ...) received the most. Snapshots store one credits sum
+// per row, not the credit type, so there is no split by kind of credit.
+func creditsDetail(total costtable.Cell, items []map[string]any, nameKey string) map[string]any {
+	out := map[string]any{"gross": total.Gross, "credits": total.Credits, "net": total.Net, "credits_pct_of_gross": nil}
+	if total.Gross != 0 {
+		out["credits_pct_of_gross"] = -total.Credits / total.Gross * 100
+	}
+	credited := []map[string]any{}
+	for _, it := range items {
+		if c, _ := it["credits"].(float64); c != 0 {
+			credited = append(credited, map[string]any{nameKey: it[nameKey], "credits": c, "gross": it["gross"], "net": it["net"]})
+		}
+	}
+	sort.SliceStable(credited, func(i, j int) bool { return credited[i]["credits"].(float64) < credited[j]["credits"].(float64) })
+	if len(credited) > mcpMaxCredited {
+		credited = credited[:mcpMaxCredited]
+	}
+	out["most_credited"] = credited
+	return out
 }
 
 func cellView(c costtable.Cell) map[string]any {
@@ -465,14 +593,7 @@ func mcpListWeeks(d Deps, ctx context.Context, args map[string]any) (map[string]
 }
 
 func mcpWeeklyCosts(d Deps, ctx context.Context, args map[string]any) (map[string]any, error) {
-	ws, err := argString(args, "week")
-	if err != nil {
-		return nil, err
-	}
-	if ws == "" {
-		return nil, mcpUserError("week is required, e.g. 2026-W43")
-	}
-	_, to, err := d.mcpRange(map[string]any{"from": ws, "to": ws})
+	to, err := d.mcpWeek(args, false)
 	if err != nil {
 		return nil, err
 	}
@@ -490,6 +611,12 @@ func mcpWeeklyCosts(d Deps, ctx context.Context, args map[string]any) (map[strin
 	out["thresholds"] = t.Thresholds
 	svcs, trunc := services(t, row, false)
 	out["services"], out["services_truncated"] = svcs, trunc
+	if out["snapshot"], err = d.mcpProvenance(ctx, row.Snapshot); err != nil {
+		return nil, err
+	}
+	if total, ok := row.Cells[costtable.KeyTotal]; ok {
+		out["credits"] = creditsDetail(total, svcs, "service")
+	}
 	if row.Snapshot == nil {
 		out["message"] = "No snapshot is stored for this week; cloud0 has not fetched it yet."
 	}

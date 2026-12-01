@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"slices"
@@ -67,9 +68,26 @@ func (d Deps) handleCostTable(w http.ResponseWriter, r *http.Request) *APIError 
 		return aerr
 	}
 
-	latest, err := store.LatestPerWeek(ctx, d.Store.DB, from.Prev(), to)
+	in, err := d.costInput(ctx, from, to, scope, now)
 	if err != nil {
 		return ErrInternal(err)
+	}
+	table, err := costtable.Assemble(in)
+	if err != nil {
+		return ErrInternal(err)
+	}
+	writeJSON(w, http.StatusOK, table)
+	return nil
+}
+
+// costInput loads what every Cost-table-shaped view of from..to is built
+// from: the latest snapshot per week (plus the week before `from`, for the
+// first row's deltas), their scope-filtered rows, the notes and the anomaly
+// thresholds. It reads the store only.
+func (d Deps) costInput(ctx context.Context, from, to isoweek.Week, scope string, now time.Time) (costtable.Input, error) {
+	latest, err := store.LatestPerWeek(ctx, d.Store.DB, from.Prev(), to)
+	if err != nil {
+		return costtable.Input{}, err
 	}
 	ids := make([]int64, 0, len(latest))
 	for _, s := range latest {
@@ -77,26 +95,21 @@ func (d Deps) handleCostTable(w http.ResponseWriter, r *http.Request) *APIError 
 	}
 	rows, err := store.RowsForSnapshots(ctx, d.Store.DB, ids, scope)
 	if err != nil {
-		return ErrInternal(err)
+		return costtable.Input{}, err
 	}
 	notes, err := store.AnnotationsInRange(ctx, d.Store.DB, from, to)
 	if err != nil {
-		return ErrInternal(err)
+		return costtable.Input{}, err
 	}
 	settings, err := store.GetThresholds(ctx, d.Store.DB)
 	if err != nil {
-		return ErrInternal(err)
+		return costtable.Input{}, err
 	}
-	table, err := costtable.Assemble(costtable.Input{
+	return costtable.Input{
 		From: from, To: to, Latest: latest, Rows: rows, Annotations: notes,
 		Thresholds: costtable.ThresholdsFrom(settings), Scope: scope,
 		Now: now.Truncate(time.Second), Settle: d.settle(),
-	})
-	if err != nil {
-		return ErrInternal(err)
-	}
-	writeJSON(w, http.StatusOK, table)
-	return nil
+	}, nil
 }
 
 // weekRangeParams validates the optional from/to week query parameters
