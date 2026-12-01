@@ -50,7 +50,25 @@ A check whose source fails shows as *unknown* with the error; the others still l
 
 ## Landing page and access requests
 
-`/` is a public product page for cloud0 (no password; `robots.txt` keeps `/app`, `/api` and `/login` out of search engines). Its **Request access** form posts to `POST /api/v1/access-requests`, which stores the request in the `access_requests` table (migration 0008). Nothing is emailed: review requests in the dashboard's last tab, **Access requests**, where Approve and Decline only record the decision; onboarding is manual. Spam limits: a hidden honeypot field, 5 requests per client IP per hour, 200 stored requests per 24 h overall, and one request per email per 24 h (`spec/api.md → Access requests`). The dashboard moved to **`/app`** (tabs `/app#cost`, …); old `/#cost` links are forwarded, and a signed-in browser opening `/` goes straight to `/app`.
+`/` is a public product page for cloud0 (no password; `robots.txt` keeps `/app`, `/api` and `/login` out of search engines). Its **Request access** form posts to `POST /api/v1/access-requests`, which stores the request in the `access_requests` table (migration 0008). Nothing is emailed: review requests in the dashboard's last tab, **Access requests**, where Approve and Decline only record the decision; onboarding is manual (with Zer0 sign-in: give the person a cloud0 role in Zer0, see *Sign in with Zer0*). Spam limits: a hidden honeypot field, 5 requests per client IP per hour, 200 stored requests per 24 h overall, and one request per email per 24 h (`spec/api.md → Access requests`). The dashboard moved to **`/app`** (tabs `/app#cost`, …); old `/#cost` links are forwarded, and a signed-in browser opening `/` goes straight to `/app`.
+
+## Sign in with Zer0
+
+Zer0 is the identity hub of smallTech's agents (the *Zer0 identity contract v1*). When `CLOUD0_ZER0_ISSUER`, `CLOUD0_ZER0_CLIENT_ID`, `CLOUD0_ZER0_CLIENT_SECRET` and `CLOUD0_ZER0_TENANT` are set (plus `CLOUD0_PUBLIC_URL`), cloud0's `/login` page shows **Sign in with Google**: cloud0 sends the browser to Zer0 (OIDC authorization code with PKCE, state and nonce), Zer0 signs the person in with Google (once for every agent), and on `/auth/zer0/callback` cloud0 exchanges the code, verifies the ID token and starts **its own** 12-hour session (`cloud0_user` cookie). **Sign out** in the top bar ends only cloud0's session. The person's cloud0 role comes from Zer0:
+
+| Role in Zer0 for cloud0 | May |
+|---|---|
+| `viewer` | see the dashboard and every read |
+| `editor` | also change things: week notes, attribution rules, targets, alert and label changes, LLM proposals |
+| `admin` | also refresh from BigQuery, change settings and limits, review access requests |
+
+Nobody without a cloud0 role gets in (Zer0 shows "You don't have access"); role changes in Zer0 apply at the next sign-in. With Zer0 sign-in on, `CLOUD0_PASSWORD` no longer works unless `CLOUD0_LEGACY_LOGIN=true`, which keeps it as a break-glass sign-in (and HTTP Basic auth for scripts) with the admin role.
+
+**Access requests and Zer0.** The public landing page and its **Request access** form stay as they are: they are how someone without a role asks. An admin sees the request in the **Access requests** tab; Approve/Decline only record the decision. To actually let the person in, a Zer0 tenant owner/admin gives their Google account a cloud0 role in Zer0 (for a `smalltech.in` account, domain auto-join may already have made them a tenant member); the person then uses Sign in with Google.
+
+**MCP.** With `CLOUD0_ZER0_ISSUER` and `CLOUD0_ZER0_TENANT` set, `POST /mcp` also verifies the `X-Zer0-Identity` header Zer0 adds next to the bearer token (`spec/mcp.md → Identity`): read tools need `viewer`. `CLOUD0_REQUIRE_IDENTITY=true` refuses tool calls without it.
+
+**Register in Zer0:** client id `cloud0`, its client secret (into the `CLOUD0_ZER0_CLIENT_SECRET` repository secret), and the exact redirect URI **`https://cloud0.smalltech.in/auth/zer0/callback`** (`CLOUD0_PUBLIC_URL` + `/auth/zer0/callback`).
 
 ## 1. Configure
 
@@ -95,6 +113,12 @@ cp .env.example .env
 | `CLOUD0_PASSWORD` | no (yes on Cloud Run) | unset | Puts every page and API call behind this password: browsers sign in once on `/login` (one password field, no username; a 30-day session cookie), scripts send it with HTTP Basic auth and an empty username (`curl -u :PASSWORD`). Unset = no login (local use). Changing it signs everyone out. Leave it out of `.env`, or the e2e suite is locked out too. Secret. |
 | `CLOUD0_MCP_TOKEN` | no | unset | Bearer token(s), comma-separated, for the read-only MCP endpoint `POST /mcp` used by the Zer0 master agent (see `spec/mcp.md`). Unset/empty = endpoint disabled (always 401). The route bypasses the password gate but never the token check. Secret: generate with `openssl rand -hex 32`. |
 | `CLOUD0_PUBLIC_URL` | no | unset | The address people open cloud0 at, e.g. `https://cloud0.example.com` (absolute http(s) URL, no query or fragment; a trailing `/` is dropped). MCP results link to the dashboard with it (`url`); unset = results carry no link. The deploy reads it from the `CLOUD0_PUBLIC_URL` repository secret (the repo is public). |
+| `CLOUD0_ZER0_ISSUER` | no | unset | Zer0's public base URL, exactly its `iss` (https; http only for localhost). With `CLOUD0_ZER0_TENANT`, turns on `X-Zer0-Identity` verification on `/mcp`. Keys come from its OIDC discovery and JWKS (cached ≤ 1 h). |
+| `CLOUD0_ZER0_TENANT` | with the issuer | unset | The Zer0 tenant slug this cloud0 serves (e.g. `smalltech`); tokens for any other tenant are refused. |
+| `CLOUD0_ZER0_CLIENT_ID` | no | unset | cloud0's OIDC client id in Zer0 (normally `cloud0`). With the client secret, issuer, tenant and `CLOUD0_PUBLIC_URL`: Sign in with Google through Zer0 (see *Sign in with Zer0*). |
+| `CLOUD0_ZER0_CLIENT_SECRET` | with the client id | unset | Its client secret. Also signs cloud0's session cookies, so rotating it signs everyone out. Secret. |
+| `CLOUD0_REQUIRE_IDENTITY` | no | `false` | `true` refuses MCP tool calls without a valid `X-Zer0-Identity`. `false`: such calls run as before, logged as "no identity"; a call with the header is always verified. |
+| `CLOUD0_LEGACY_LOGIN` | no | `false` | With Zer0 sign-in on, `true` keeps `CLOUD0_PASSWORD` as a break-glass sign-in (admin). Without Zer0 sign-in the password works regardless. |
 | `CLOUD0_SMOKE_WEEK` | tests only | `2026-W42` | A known complete, non-empty week for smoke/e2e tests. |
 | `CLOUD0_E2E_PORT` | tests only | `8097` | Port Playwright starts the binary on. |
 
@@ -426,6 +450,8 @@ gh secret set CLOUD0_PASSWORD                                        # change th
 ```
 
 It creates the Artifact Registry repo `cloud0`, the Cloud SQL user `cloud0_app` and the database `cloud0` it owns on the shared `ai-agent-db` instance (Postgres 17, private IP), and the Workload Identity provider `cloud0-github`, which accepts only this repo's push and workflow_dispatch runs on `main` and the v0.1 feature branch (`DEPLOY_REFS`) and lets them deploy as the shared `github-actions-deployer` account (no GCP keys are stored in GitHub). It also writes the GitHub repository secrets the deploy reads, because the repo is public: `GCP_PROJECT_ID`, `GCP_PROJECT_NUMBER`, `CLOUD0_GCP_PROJECTS`, `CLOUD0_BIGQUERY_PROJECT`, `CLOUD0_BILLING_EXPORT_TABLE`, `CLOUD0_PASSWORD` (from the environment only, never `.env`), `CLOUD0_DATABASE_URL` (built when it creates the database user; a copy goes to the gitignored `.env.cloudrun`), and, if set, `CLOUD0_BILLING_ACCOUNT_ID`, `CLOUD0_OPENROUTER_API_KEY`, `CLOUD0_IAC_REPO`, `CLOUD0_GITHUB_APP_ID`, `CLOUD0_GITHUB_APP_INSTALLATION_ID`, `CLOUD0_JOBS_AUDIENCE`, `CLOUD0_JOBS_INVOKERS`, `CLOUD0_MCP_TOKEN` and `CLOUD0_PUBLIC_URL`. The service runs as the existing read-only `cloud0-reader` (section 10).
+
+**Zer0 sign-in on Cloud Run.** Store `CLOUD0_ZER0_ISSUER`, `CLOUD0_ZER0_TENANT` (from `.env` or the environment), `CLOUD0_ZER0_CLIENT_ID` and `CLOUD0_ZER0_CLIENT_SECRET` (environment only: `CLOUD0_ZER0_CLIENT_ID=cloud0 CLOUD0_ZER0_CLIENT_SECRET='…' bash deploy/provision.sh`, or `gh secret set`) as repository secrets, like the other identifiers; `CLOUD0_REQUIRE_IDENTITY` and `CLOUD0_LEGACY_LOGIN` are optional repository *variables*. All unset = the deploy behaves exactly as before. With all four set (and `CLOUD0_PUBLIC_URL`), `CLOUD0_PASSWORD` becomes optional; unless `CLOUD0_LEGACY_LOGIN=true`, the health check then probes the public `GET /api/v1/session` (which must report Zer0 sign-in) instead of `/api/v1/health`, and still checks that an anonymous `/api/v1/health` gets cloud0's `401`.
 
 **Opening it.** The service URL is public, and `CLOUD0_PASSWORD` guards every page and API call. Open the URL (Cloud Run console, or `gcloud run services describe cloud0 --region us-central1 --format='value(status.url)'`): cloud0's sign-in page asks for the `CLOUD0_PASSWORD` value, then keeps you signed in for 30 days. The deploy refuses to run without the secret and fails if a request without the password gets anything but `401`.
 

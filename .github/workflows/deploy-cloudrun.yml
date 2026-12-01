@@ -12,7 +12,10 @@
 # CLOUD0_GITHUB_APP_INSTALLATION_ID (alert changes become pull requests on that infra repo; the App's private key is the
 # Secret Manager secret cloud0-github-app-key), CLOUD0_JOBS_AUDIENCE and CLOUD0_JOBS_INVOKERS (scheduled jobs),
 # CLOUD0_MCP_TOKEN (bearer token(s) for the read-only MCP endpoint /mcp used by Zer0; unset = disabled),
-# CLOUD0_PUBLIC_URL (the service's public address, for the dashboard links in MCP results; unset = no links).
+# CLOUD0_PUBLIC_URL (the service's public address, for the dashboard links in MCP results and the Zer0 redirect URI),
+# CLOUD0_ZER0_ISSUER, CLOUD0_ZER0_TENANT (verify X-Zer0-Identity on /mcp), plus CLOUD0_ZER0_CLIENT_ID and
+# CLOUD0_ZER0_CLIENT_SECRET (all four: "Sign in with Google" through Zer0 replaces the password; README -> Sign in
+# with Zer0). Optional repository *variables* CLOUD0_REQUIRE_IDENTITY and CLOUD0_LEGACY_LOGIN (default false).
 # Optional repository *variables* CLOUD0_IAC_BRANCH, CLOUD0_IAC_DIR and CLOUD0_IAC_AUTOMERGE override their defaults.
 # The Cost table layout is not secret and comes from optional repository *variables* CLOUD0_COST_COLUMNS and
 # CLOUD0_VENDOR_COLUMNS (unset = columns follow the billing data; see .env.example for the syntax).
@@ -23,7 +26,9 @@
 #
 # The URL is public and CLOUD0_PASSWORD guards every page and API call (browsers sign in on /login; this workflow
 # uses HTTP Basic auth with no username). The deploy refuses to run without it, and the health check confirms a
-# request without it is turned away.
+# request without it is turned away. With Zer0 sign-in configured (and CLOUD0_LEGACY_LOGIN not true) the password
+# no longer opens anything: it may then be unset, and the health check probes the public /api/v1/session instead
+# and still confirms /api/v1/health answers 401 to an anonymous request.
 name: deploy-cloud-run
 on:
   push:
@@ -73,11 +78,22 @@ jobs:
           CLOUD0_BILLING_EXPORT_TABLE: ${{ secrets.CLOUD0_BILLING_EXPORT_TABLE }}
           CLOUD0_PASSWORD: ${{ secrets.CLOUD0_PASSWORD }}
           CLOUD0_DATABASE_URL: ${{ secrets.CLOUD0_DATABASE_URL }}
+          CLOUD0_ZER0_ISSUER: ${{ secrets.CLOUD0_ZER0_ISSUER }}
+          CLOUD0_ZER0_TENANT: ${{ secrets.CLOUD0_ZER0_TENANT }}
+          CLOUD0_ZER0_CLIENT_ID: ${{ secrets.CLOUD0_ZER0_CLIENT_ID }}
+          CLOUD0_ZER0_CLIENT_SECRET: ${{ secrets.CLOUD0_ZER0_CLIENT_SECRET }}
+          CLOUD0_PUBLIC_URL: ${{ secrets.CLOUD0_PUBLIC_URL }}
         run: |
           missing=""
-          for k in GCP_PROJECT_ID GCP_PROJECT_NUMBER CLOUD0_GCP_PROJECTS CLOUD0_BIGQUERY_PROJECT CLOUD0_BILLING_EXPORT_TABLE CLOUD0_PASSWORD CLOUD0_DATABASE_URL; do
+          for k in GCP_PROJECT_ID GCP_PROJECT_NUMBER CLOUD0_GCP_PROJECTS CLOUD0_BIGQUERY_PROJECT CLOUD0_BILLING_EXPORT_TABLE CLOUD0_DATABASE_URL; do
             [ -n "${!k}" ] || missing="$missing $k"
           done
+          # Someone must be able to sign in: the password, or Zer0 sign-in (all four Zer0 secrets and the public URL).
+          zer0=0
+          for k in CLOUD0_ZER0_ISSUER CLOUD0_ZER0_TENANT CLOUD0_ZER0_CLIENT_ID CLOUD0_ZER0_CLIENT_SECRET CLOUD0_PUBLIC_URL; do
+            if [ -n "${!k}" ]; then zer0=$((zer0 + 1)); fi
+          done
+          [ -n "$CLOUD0_PASSWORD" ] || [ "$zer0" = 5 ] || missing="$missing CLOUD0_PASSWORD(or the CLOUD0_ZER0_* secrets)"
           if [ -n "$missing" ]; then
             echo "::error::Missing repository secrets:$missing. Run deploy/provision.sh once (README -> Deploy to Cloud Run)."
             exit 1
@@ -139,6 +155,12 @@ jobs:
           CLOUD0_JOBS_INVOKERS: ${{ secrets.CLOUD0_JOBS_INVOKERS }}
           CLOUD0_MCP_TOKEN: ${{ secrets.CLOUD0_MCP_TOKEN }}
           CLOUD0_PUBLIC_URL: ${{ secrets.CLOUD0_PUBLIC_URL }}
+          CLOUD0_ZER0_ISSUER: ${{ secrets.CLOUD0_ZER0_ISSUER }}
+          CLOUD0_ZER0_TENANT: ${{ secrets.CLOUD0_ZER0_TENANT }}
+          CLOUD0_ZER0_CLIENT_ID: ${{ secrets.CLOUD0_ZER0_CLIENT_ID }}
+          CLOUD0_ZER0_CLIENT_SECRET: ${{ secrets.CLOUD0_ZER0_CLIENT_SECRET }}
+          CLOUD0_REQUIRE_IDENTITY: ${{ vars.CLOUD0_REQUIRE_IDENTITY }}
+          CLOUD0_LEGACY_LOGIN: ${{ vars.CLOUD0_LEGACY_LOGIN }}
         run: |
           set -euo pipefail
           # cloud0 never writes alerting config to GCP: Apply opens a pull request on the infra repo through a GitHub
@@ -167,7 +189,9 @@ jobs:
           echo "ENV_FILE=${ENV_FILE}" >> "$GITHUB_ENV"
           python3 - "$ENV_FILE" <<'PY'
           import json, os, sys
-          env = {k: os.environ[k] for k in ["CLOUD0_GCP_PROJECTS", "CLOUD0_BIGQUERY_PROJECT", "CLOUD0_BILLING_EXPORT_TABLE", "CLOUD0_PASSWORD", "CLOUD0_DATABASE_URL"]}
+          env = {k: os.environ[k] for k in ["CLOUD0_GCP_PROJECTS", "CLOUD0_BIGQUERY_PROJECT", "CLOUD0_BILLING_EXPORT_TABLE", "CLOUD0_DATABASE_URL"]}
+          env.update({k: os.environ[k] for k in ["CLOUD0_PASSWORD", "CLOUD0_ZER0_ISSUER", "CLOUD0_ZER0_TENANT", "CLOUD0_ZER0_CLIENT_ID", "CLOUD0_ZER0_CLIENT_SECRET",
+                                                 "CLOUD0_REQUIRE_IDENTITY", "CLOUD0_LEGACY_LOGIN"] if os.environ.get(k)})
           env.update({k: os.environ[k] for k in ["CLOUD0_BILLING_ACCOUNT_ID", "CLOUD0_OPENROUTER_API_KEY", "CLOUD0_LABELS_CREDENTIALS", "CLOUD0_COST_COLUMNS", "CLOUD0_VENDOR_COLUMNS",
                                                  "CLOUD0_IAC_REPO", "CLOUD0_GITHUB_APP_ID", "CLOUD0_GITHUB_APP_INSTALLATION_ID", "CLOUD0_GITHUB_APP_KEY_FILE",
                                                  "CLOUD0_IAC_BRANCH", "CLOUD0_IAC_DIR", "CLOUD0_IAC_AUTOMERGE", "CLOUD0_JOBS_AUDIENCE", "CLOUD0_JOBS_INVOKERS", "CLOUD0_MCP_TOKEN", "CLOUD0_PUBLIC_URL"] if os.environ.get(k)})
@@ -230,6 +254,8 @@ jobs:
         env:
           URL: ${{ steps.deploy.outputs.url }}
           CLOUD0_PASSWORD: ${{ secrets.CLOUD0_PASSWORD }}
+          ZER0_SIGN_IN: ${{ secrets.CLOUD0_ZER0_ISSUER != '' && secrets.CLOUD0_ZER0_TENANT != '' && secrets.CLOUD0_ZER0_CLIENT_ID != '' && secrets.CLOUD0_ZER0_CLIENT_SECRET != '' }}
+          CLOUD0_LEGACY_LOGIN: ${{ vars.CLOUD0_LEGACY_LOGIN }}
         run: |
           set -uo pipefail
           HEALTH_PATH=/api/v1/health
@@ -242,11 +268,20 @@ jobs:
           # cloud0's own 401 is its JSON envelope; Google's front end answers 401/403 with an HTML page.
           from_cloud0() { jq -e '.error.code == "unauthorized" or .error.code == "invalid_password"' "$BODY" >/dev/null 2>&1; }
 
+          # With Zer0 sign-in on and no break-glass password, nothing a script holds opens /api/v1/health: probe the
+          # public GET /api/v1/session instead (it must say Zer0 sign-in is on); the 401 check below still runs.
+          PROBE=(-u ":${CLOUD0_PASSWORD}")
+          if [ "$ZER0_SIGN_IN" = true ] && [ "$(echo "${CLOUD0_LEGACY_LOGIN:-false}" | tr '[:upper:]' '[:lower:]')" != true ]; then
+            [ "${DRILL_ROLLBACK:-false}" = true ] || HEALTH_PATH=/api/v1/session
+            PROBE=()
+            echo "Zer0 sign-in is on and the password is off: probing ${HEALTH_PATH}"
+          fi
+
           # Making the service public can take a minute or two to apply: until then the front end still expects a
           # Google token and turns the request away before cloud0 sees it. Wait that out (and a starting instance);
           # anything cloud0 itself answers other than 200 is a real failure.
           for i in $(seq 1 24); do
-            code="$(check "$HEALTH_PATH" -u ":${CLOUD0_PASSWORD}")"
+            code="$(check "$HEALTH_PATH" ${PROBE[@]+"${PROBE[@]}"})"
             case "$code" in
               200) break ;;
               401) if from_cloud0; then echo "::error::cloud0 rejected the CLOUD0_PASSWORD secret"; exit 1; fi ;;
@@ -257,14 +292,20 @@ jobs:
             sleep 10
           done
           [ "$code" = 200 ] || { echo "::error::health check failed (last status $code)"; exit 1; }
-          echo "healthy: $(jq -c '{ok, version, db, migrations, ui, bigquery: .bigquery.status}' "$BODY")"
+          if [ "$HEALTH_PATH" = /api/v1/session ]; then
+            jq -e '.sign_in.zer0 == true' "$BODY" >/dev/null || { echo "::error::Zer0 sign-in is configured but /api/v1/session says it is off: $(head -c 300 "$BODY")"; exit 1; }
+            echo "serving, sign-in: $(jq -c '.sign_in' "$BODY")"
+            HEALTH_PATH=/api/v1/health
+          else
+            echo "healthy: $(jq -c '{ok, version, db, migrations, ui, bigquery: .bigquery.status}' "$BODY")"
+          fi
 
-          # The URL is public: make sure cloud0's password really guards it.
+          # The URL is public: make sure cloud0's sign-in really guards it.
           code="$(check "$HEALTH_PATH")"
           if [ "$code" != 401 ] || ! from_cloud0; then
-            echo "::error::A request without the password got $code, want cloud0's 401"; exit 1
+            echo "::error::A request without signing in got $code, want cloud0's 401"; exit 1
           fi
-          echo "without the password: cloud0 answers 401 as expected"
+          echo "without signing in: cloud0 answers 401 as expected"
 
           serving="$(gcloud run services describe "$SERVICE" --region "$REGION" --format=json \
             | jq -r '[.status.traffic[] | select((.percent // 0) > 0)][0].revisionName')"
