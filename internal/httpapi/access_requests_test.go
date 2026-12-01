@@ -162,7 +162,7 @@ func (f *arFixture) post(ip, body string) *httptest.ResponseRecorder {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "test-agent/1.0")
 	if ip != "" {
-		req.Header.Set("X-Forwarded-For", ip+", 10.0.0.1")
+		req.Header.Set("X-Forwarded-For", "203.0.113.9, "+ip)
 	}
 	return serve(f.h, req)
 }
@@ -302,7 +302,7 @@ func TestAccessRequests_PerIPRateLimit(t *testing.T) {
 	if rec := f.post("203.0.113.50", `{"name":"Bot","email":"b@example.com","website":"x"}`); rec.Code != http.StatusTooManyRequests {
 		t.Errorf("honeypot over the limit = %d, want 429", rec.Code)
 	}
-	// Another client (first X-Forwarded-For hop) is unaffected.
+	// Another client (last X-Forwarded-For hop) is unaffected.
 	if rec := f.post("203.0.113.51", `{"name":"N","email":"other@example.com"}`); rec.Code != http.StatusAccepted {
 		t.Errorf("another IP = %d, want 202", rec.Code)
 	}
@@ -424,5 +424,13 @@ func TestAccessRequests_ListAndPatchNeedThePasswordAndWork(t *testing.T) {
 		if rec := authed(c.method, c.target, c.body); rec.Code != c.status {
 			t.Errorf("%s %s %s = %d, want %d: %s", c.method, c.target, c.body, rec.Code, c.status, rec.Body.String())
 		}
+	}
+}
+
+func TestClientIP_LastForwardedHop(t *testing.T) {
+	r := httptest.NewRequest(http.MethodPost, accessRequestsPath, nil)
+	r.Header.Set("X-Forwarded-For", "1.2.3.4, 198.51.100.7")
+	if got := clientIP(r); got != "198.51.100.7" {
+		t.Fatalf("clientIP = %q, want the hop Cloud Run appended", got)
 	}
 }

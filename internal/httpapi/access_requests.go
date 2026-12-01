@@ -77,12 +77,13 @@ func isPublicAccessRequest(r *http.Request) bool {
 	return r.Method == http.MethodPost && r.URL.Path == accessRequestsPath
 }
 
-// clientIP is the first X-Forwarded-For hop (Cloud Run puts the client there),
-// else the connection's remote address.
+// clientIP is the last X-Forwarded-For hop: Cloud Run's front end appends the
+// address it saw, while earlier hops come from the client and can be forged.
+// Without the header it is the connection's remote address.
 func clientIP(r *http.Request) string {
 	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		first, _, _ := strings.Cut(xff, ",")
-		if ip := net.ParseIP(strings.TrimSpace(first)); ip != nil {
+		hops := strings.Split(xff, ",")
+		if ip := net.ParseIP(strings.TrimSpace(hops[len(hops)-1])); ip != nil {
 			return ip.String()
 		}
 	}
