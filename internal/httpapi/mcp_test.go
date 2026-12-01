@@ -145,14 +145,26 @@ func TestMCP_Protocol(t *testing.T) {
 
 	_, m = f.mcp(t, "tok", http.MethodPost, rpc(3, "tools/list", ""))
 	tools := m["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 7 {
+	if len(tools) != len(mcpAllCalls)+len(mcpWriteTools) {
 		t.Fatalf("tools = %d", len(tools))
 	}
 	for _, x := range tools {
 		tool := x.(map[string]any)
-		ann := tool["annotations"].(map[string]any)
-		if ann["readOnlyHint"] != true || tool["inputSchema"] == nil || tool["description"] == "" {
-			t.Fatalf("tool %v lacks readOnlyHint/inputSchema/description", tool["name"])
+		if tool["inputSchema"] == nil || tool["description"] == "" {
+			t.Fatalf("tool %v lacks inputSchema/description", tool["name"])
+		}
+		ann, _ := tool["annotations"].(map[string]any)
+		if mcpWriteTools[tool["name"].(string)] {
+			// A write must not claim readOnlyHint: Zer0 confirms it with the person.
+			if _, set := ann["readOnlyHint"]; set {
+				t.Fatalf("write tool %v sets readOnlyHint", tool["name"])
+			}
+			props := tool["inputSchema"].(map[string]any)["properties"].(map[string]any)
+			if props["asker_slack_id"] == nil {
+				t.Fatalf("write tool %v does not declare asker_slack_id", tool["name"])
+			}
+		} else if ann["readOnlyHint"] != true {
+			t.Fatalf("read tool %v lacks readOnlyHint", tool["name"])
 		}
 	}
 }
@@ -350,12 +362,15 @@ func TestMCP_URL(t *testing.T) {
 	without := newMCPRichFixture(t, "")
 	_, m := with.mcp(t, "tok", http.MethodPost, rpc(3, "tools/list", ""))
 	tools := m["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != len(mcpAllCalls) {
+	if len(tools) != len(mcpAllCalls)+len(mcpWriteTools) {
 		t.Fatalf("tools = %d, calls = %d", len(tools), len(mcpAllCalls))
 	}
 	for _, x := range tools {
 		tool := x.(map[string]any)
 		name := tool["name"].(string)
+		if mcpWriteTools[name] {
+			continue // mcp_write_test.go
+		}
 		if !strings.Contains(tool["description"].(string), "`url`") {
 			t.Errorf("%s: description does not mention the dashboard link", name)
 		}

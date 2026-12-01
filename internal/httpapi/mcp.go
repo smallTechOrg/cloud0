@@ -19,11 +19,13 @@ import (
 	"github.com/smallTechOrg/cloud0/internal/store"
 )
 
-// Read-only MCP server for Zer0 (spec/mcp.md). Streamable HTTP, stateless,
-// JSON responses only. It reads stored snapshots and notes; it never calls
-// BigQuery and never writes. Auth is a bearer token (CLOUD0_MCP_TOKEN), not
-// the cloud0 password, and the route bypasses the password gate only. Tool
-// calls may also carry the person's identity (X-Zer0-Identity, mcp_identity.go).
+// MCP server for Zer0 (spec/mcp.md). Streamable HTTP, stateless, JSON
+// responses only. The read tools answer from stored snapshots and notes and
+// never call BigQuery. The write tools (mcp_write.go) carry no readOnlyHint,
+// so Zer0 asks the person to confirm before calling them, and they need the
+// same role as the web UI (editor, or admin for refresh and infra changes).
+// Auth is a bearer token (CLOUD0_MCP_TOKEN) plus the person's identity on
+// every tool call (X-Zer0-Identity, mcp_identity.go).
 
 const (
 	mcpPath            = "/mcp"
@@ -138,17 +140,18 @@ func (d Deps) mcpHandler() http.Handler {
 				"protocolVersion": ver,
 				"capabilities":    map[string]any{"tools": map[string]any{}},
 				"serverInfo":      map[string]any{"name": "cloud0", "version": d.Version},
-				"instructions":    "cloud0 is the GCP cloud-cost dashboard. All tools are read-only and answer from stored weekly snapshots; each cost result says which snapshot it came from (snapshot.fetched_at) and, when cloud0 knows its public address, carries `url`, a link to the dashboard page to share with people.",
+				"instructions":    "cloud0 is the GCP cloud-cost dashboard. Read tools answer from stored weekly snapshots; each cost result says which snapshot it came from (snapshot.fetched_at) and, when cloud0 knows its public address, carries `url`, a link to the dashboard page to share with people. Write tools (set_week_note, review_anomaly, refresh_week, propose_alert_change) change cloud0 and need the editor or admin role; each result says what changed.",
 			}, nil)
 		case "ping":
 			writeRPC(w, http.StatusOK, req.ID, map[string]any{}, nil)
 		case "tools/list":
 			list := make([]map[string]any, 0, len(mcpTools))
 			for _, t := range mcpTools {
-				list = append(list, map[string]any{
-					"name": t.name, "description": t.description, "inputSchema": t.schema,
-					"annotations": map[string]any{"readOnlyHint": true},
-				})
+				item := map[string]any{"name": t.name, "description": t.description, "inputSchema": t.schema}
+				if !t.write { // writes carry no readOnlyHint: Zer0 asks the person to confirm them
+					item["annotations"] = map[string]any{"readOnlyHint": true}
+				}
+				list = append(list, item)
 			}
 			writeRPC(w, http.StatusOK, req.ID, map[string]any{"tools": list}, nil)
 		case "tools/call":
@@ -179,10 +182,12 @@ func (d Deps) mcpCall(w http.ResponseWriter, r *http.Request, req rpcRequest) {
 		writeRPC(w, http.StatusOK, req.ID, nil, &rpcError{-32602, "Unknown tool: " + p.Name})
 		return
 	}
-	if refusal := d.mcpIdentity(r, tool); refusal != "" {
+	id, refusal := d.mcpIdentity(r, tool)
+	if refusal != "" {
 		writeRPC(w, http.StatusOK, req.ID, mcpToolError(refusal), nil)
 		return
 	}
+	ctx = context.WithValue(ctx, mcpIdentityKey{}, id)
 	args := map[string]any{}
 	if len(bytes.TrimSpace(p.Arguments)) > 0 && string(bytes.TrimSpace(p.Arguments)) != "null" {
 		if err := json.Unmarshal(p.Arguments, &args); err != nil {
@@ -193,6 +198,9 @@ func (d Deps) mcpCall(w http.ResponseWriter, r *http.Request, req rpcRequest) {
 	// Unknown arguments (Zer0 injects audience, conversation, asker_slack_id
 	// only into tools that declare them) are ignored.
 	out, err := tool.run(d, ctx, args)
+	if tool.write {
+		d.auditMCPWrite(ctx, tool, args, out, err)
+	}
 	if err != nil {
 		var ue mcpUserError
 		if errors.As(err, &ue) {
@@ -200,7 +208,11 @@ func (d Deps) mcpCall(w http.ResponseWriter, r *http.Request, req rpcRequest) {
 			return
 		}
 		d.Logger.Error("mcp tool failed", "tool", tool.name, "err", err)
-		writeRPC(w, http.StatusOK, req.ID, mcpToolError("internal error reading cloud0 data"), nil)
+		msg := "internal error reading cloud0 data"
+		if tool.write {
+			msg = "internal error in cloud0; nothing was confirmed as changed. Check cloud0 before retrying."
+		}
+		writeRPC(w, http.StatusOK, req.ID, mcpToolError(msg), nil)
 		return
 	}
 	if u := d.mcpURL(tool.page); u != "" {
@@ -226,8 +238,12 @@ type mcpTool struct {
 	name, description string
 	schema            map[string]any
 	page              string // dashboard tab the result links to (mcpURL)
-	minRole           string // least cloud0 role a Zer0 identity needs; "" = viewer (every tool is a read)
-	run               func(d Deps, ctx context.Context, args map[string]any) (map[string]any, error)
+	minRole           string // least cloud0 role a Zer0 identity needs; "" = viewer
+	// write marks a tool that changes something: no readOnlyHint, an audit
+	// log line per call (auditMCPWrite) naming the ids in audit.
+	write bool
+	audit []string
+	run   func(d Deps, ctx context.Context, args map[string]any) (map[string]any, error)
 }
 
 func strProp(desc string) map[string]any {
@@ -309,7 +325,7 @@ var mcpTools = []mcpTool{
 	},
 	{
 		name:        "get_anomalies",
-		description: "Use to find unusual GCP cost: weeks (and the services inside them) flagged because the week-over-week change exceeded the configured percent and absolute thresholds. Returns only flagged weeks, newest first, with the thresholds used and each week's snapshot. To see every change in one week, flagged or not, use get_top_movers." + mcpCommon + mcpLink,
+		description: "Use to find unusual GCP cost: weeks (and the services inside them) flagged because the week-over-week change exceeded the configured percent and absolute thresholds. Returns only flagged weeks, newest first, with the thresholds used and each week's snapshot. Each flag has `review`: null when open, else whether someone acknowledged or dismissed it (review_anomaly), with reason, who and when. To see every change in one week, flagged or not, use get_top_movers." + mcpCommon + mcpLink,
 		schema:      objSchema(map[string]any{"from": propFrom, "to": propTo, "limit": propLimit, "scope": propScope}),
 		page:        mcpPageCost,
 		run:         mcpAnomalies,
@@ -321,6 +337,10 @@ var mcpTools = []mcpTool{
 		page:        mcpPageCost,
 		run:         mcpNotes,
 	},
+	mcpToolSetWeekNote,
+	mcpToolReviewAnomaly,
+	mcpToolRefreshWeek,
+	mcpToolProposeAlertChange,
 }
 
 // --- argument helpers -------------------------------------------------------
@@ -647,14 +667,30 @@ func mcpAnomalies(d Deps, ctx context.Context, args map[string]any) (map[string]
 	if err != nil {
 		return nil, err
 	}
+	reviews, err := store.AnomalyReviewsInRange(ctx, d.Store.DB, scope, from, to)
+	if err != nil {
+		return nil, err
+	}
+	review := func(wk isoweek.Week, item string) any {
+		if rv, ok := reviews[wk][item]; ok {
+			return reviewView(rv)
+		}
+		return nil
+	}
 	flagged := []map[string]any{}
 	for i := len(t.Rows) - 1; i >= 0; i-- {
 		r := t.Rows[i]
 		if !r.Flagged {
 			continue
 		}
+		wk, _ := isoweek.Parse(r.Week)
 		w := weekHeader(r)
-		w["flagged_services"], _ = services(t, r, true)
+		w["review"] = review(wk, "")
+		svcs, _ := services(t, r, true)
+		for _, s := range svcs {
+			s["review"] = review(wk, s["service"].(string))
+		}
+		w["flagged_services"] = svcs
 		flagged = append(flagged, w)
 	}
 	return map[string]any{"scope": scope, "currency": d.Config.Currency, "from": t.From, "to": t.To,

@@ -1,11 +1,13 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/smallTechOrg/cloud0/internal/isoweek"
 	"github.com/smallTechOrg/cloud0/internal/store"
 )
 
@@ -36,28 +38,36 @@ func (d Deps) handlePutAnnotation(w http.ResponseWriter, r *http.Request) *APIEr
 	if body.Body == nil {
 		return ErrInvalidRequest("The body field is required.").WithHint(`Send {"body": "text"}; an empty string deletes the note.`)
 	}
+	a, aerr := d.saveAnnotation(r.Context(), week, *body.Body)
+	if aerr != nil {
+		return aerr
+	}
+	writeJSON(w, http.StatusOK, a)
+	return nil
+}
+
+// saveAnnotation stores a week's note; an empty (after trimming) body deletes
+// it. Shared by PUT /annotations/{week} and the MCP set_week_note tool.
+func (d Deps) saveAnnotation(ctx context.Context, week isoweek.Week, body string) (store.Annotation, *APIError) {
 	tooLong := func() *APIError {
 		return (&APIError{Status: http.StatusBadRequest, Code: "annotation_too_long", Message: "The note is longer than 10,000 characters."}).
 			WithHint("Shorten the note to 10,000 characters or fewer.")
 	}
-	if utf8.RuneCountInString(*body.Body) > store.MaxAnnotationLen {
-		return tooLong()
+	if utf8.RuneCountInString(body) > store.MaxAnnotationLen {
+		return store.Annotation{}, tooLong()
 	}
-	ctx := r.Context()
-	if strings.TrimSpace(*body.Body) == "" {
+	if strings.TrimSpace(body) == "" {
 		if err := store.DeleteAnnotation(ctx, d.Store.DB, week); err != nil {
-			return ErrInternal(err)
+			return store.Annotation{}, ErrInternal(err)
 		}
-		writeJSON(w, http.StatusOK, store.Annotation{Week: week.String(), Body: ""})
-		return nil
+		return store.Annotation{Week: week.String(), Body: ""}, nil
 	}
-	a, err := store.UpsertAnnotation(ctx, d.Store.DB, week, *body.Body, d.now())
+	a, err := store.UpsertAnnotation(ctx, d.Store.DB, week, body, d.now())
 	if errors.Is(err, store.ErrAnnotationTooLong) {
-		return tooLong()
+		return store.Annotation{}, tooLong()
 	}
 	if err != nil {
-		return ErrInternal(err)
+		return store.Annotation{}, ErrInternal(err)
 	}
-	writeJSON(w, http.StatusOK, a)
-	return nil
+	return a, nil
 }

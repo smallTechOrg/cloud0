@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -14,8 +15,8 @@ import (
 //
 //   - Every tools/call must carry it: verified (signature from Zer0's JWKS,
 //     iss, aud = cloud0, exp/iat with 60 s skew, typ, tenant =
-//     CLOUD0_ZER0_TENANT) and the tool's role enforced (every tool is a
-//     read: viewer+).
+//     CLOUD0_ZER0_TENANT) and the tool's role enforced (reads: viewer+;
+//     writes: editor+, admin for refresh and infra pull requests).
 //   - Without it, or with no Zer0 issuer to verify against, the call is
 //     refused.
 //
@@ -32,9 +33,17 @@ const (
 	mcpNoIssuer      = "cloud0 cannot check Zer0 identities: CLOUD0_ZER0_ISSUER and CLOUD0_ZER0_TENANT are not set. Tell a cloud0 admin."
 )
 
-// mcpIdentity returns "" when the call may run, else the refusal shown to
-// the caller.
-func (d Deps) mcpIdentity(r *http.Request, tool *mcpTool) string {
+type mcpIdentityKey struct{}
+
+// mcpWho is the verified identity of the tool call in ctx (nil outside one).
+func mcpWho(ctx context.Context) *zer0.Identity {
+	id, _ := ctx.Value(mcpIdentityKey{}).(*zer0.Identity)
+	return id
+}
+
+// mcpIdentity returns the verified identity when the call may run, else
+// the refusal shown to the caller.
+func (d Deps) mcpIdentity(r *http.Request, tool *mcpTool) (*zer0.Identity, string) {
 	need := tool.minRole
 	if need == "" {
 		need = zer0.RoleViewer
@@ -42,12 +51,12 @@ func (d Deps) mcpIdentity(r *http.Request, tool *mcpTool) string {
 	raw := strings.TrimSpace(r.Header.Get(zer0.IdentityHeader))
 	if raw == "" {
 		d.Logger.Info("mcp identity", "tool", tool.name, "identity", "none", "decision", "refused: identity required")
-		return mcpNoIdentity
+		return nil, mcpNoIdentity
 	}
 	if d.Zer0 == nil {
 		// Nothing to verify against (cloud0 serve never starts like this).
 		d.Logger.Warn("mcp identity", "tool", tool.name, "decision", "refused: CLOUD0_ZER0_ISSUER/TENANT unset")
-		return mcpNoIssuer
+		return nil, mcpNoIssuer
 	}
 	id, err := d.Zer0.VerifyIdentity(r.Context(), raw)
 	if err != nil {
@@ -59,13 +68,13 @@ func (d Deps) mcpIdentity(r *http.Request, tool *mcpTool) string {
 			reason = mcpIssuerOffline
 		}
 		d.Logger.Warn("mcp identity", "tool", tool.name, "decision", "refused: invalid identity", "err", err.Error())
-		return reason
+		return nil, reason
 	}
 	if !id.Has(need) {
 		d.Logger.Info("mcp identity", "sub", id.Subject, "tenant", id.Tenant, "tool", tool.name, "roles", id.Roles,
 			"decision", "refused: needs "+need)
-		return mcpNoAccess
+		return nil, mcpNoAccess
 	}
 	d.Logger.Info("mcp identity", "sub", id.Subject, "tenant", id.Tenant, "tool", tool.name, "role", id.Role(), "decision", "allowed")
-	return ""
+	return &id, ""
 }

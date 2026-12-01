@@ -151,7 +151,7 @@ func TestMCPIdentity_HeaderMissing(t *testing.T) {
 	if !strings.Contains(g.logs.String(), `"decision":"refused: identity required"`) {
 		t.Fatalf("refusal not logged: %s", g.logs.String())
 	}
-	if r := g.mcpIdentity(t, "", rpc(6, "tools/list", "")); len(r["tools"].([]any)) != 7 {
+	if r := g.mcpIdentity(t, "", rpc(6, "tools/list", "")); len(r["tools"].([]any)) != len(mcpTools) {
 		t.Fatalf("tools/list filtered: %v", r)
 	}
 	if r := g.mcpIdentity(t, is.Identity("viewer"), listWeeksCall); r["isError"] == true {
