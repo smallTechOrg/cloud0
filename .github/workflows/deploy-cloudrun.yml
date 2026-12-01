@@ -215,13 +215,14 @@ jobs:
           IMAGE: ${{ steps.image.outputs.ref }}
         run: |
           set -euo pipefail
-          # The job reads the database URL from Secret Manager itself (as cloud0-reader) when it runs; it needs no
-          # other secret. --set-secrets replaces whatever secrets an earlier deploy gave the job.
+          # The job reads its secrets from Secret Manager itself (as cloud0-reader) when it runs. It loads the same
+          # configuration as the service, which refuses to start when the Zer0 settings are incomplete, so it needs
+          # the Zer0 client secret too. --set-secrets replaces whatever secrets an earlier deploy gave the job.
           gcloud run jobs deploy cloud0-migrate --region "$REGION" --image "$IMAGE" --args migrate,up \
             --service-account "cloud0-reader@${PROJECT}.iam.gserviceaccount.com" \
             --network default --subnet default --vpc-egress private-ranges-only \
             --cpu 1 --memory 512Mi --max-retries 0 --task-timeout 300 \
-            --env-vars-file "$ENV_FILE" --set-secrets "CLOUD0_DATABASE_URL=cloud0-database-url:latest" --quiet
+            --env-vars-file "$ENV_FILE" --set-secrets "CLOUD0_DATABASE_URL=cloud0-database-url:latest,CLOUD0_ZER0_CLIENT_SECRET=cloud0-zer0-client-secret:latest" --quiet
           gcloud run jobs execute cloud0-migrate --region "$REGION" --wait
 
       - name: Deploy
