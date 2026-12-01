@@ -5,8 +5,8 @@
 #   bash deploy/provision.sh [--github-app-key /path/to/github-app-private-key.pem] [--labels-key /path/to/key.json]
 #
 # Creates: the Artifact Registry repo `cloud0`; on the shared Cloud SQL instance ai-agent-db (Postgres 17, private
-# IP) the user cloud0_app and the database cloud0 it owns, whose connection URL becomes the CLOUD0_DATABASE_URL
-# secret; and the Workload Identity provider `cloud0-github` (pool `github`) that lets this repo's push /
+# IP) the user cloud0_app and the database cloud0 it owns, whose connection URL becomes the Secret Manager secret
+# cloud0-database-url (CLOUD0_DATABASE_URL); and the Workload Identity provider `cloud0-github` (pool `github`) that lets this repo's push /
 # workflow_dispatch runs impersonate the shared deployer github-actions-deployer. That account must already exist and
 # already holds Cloud Run Admin, Artifact Registry writer and Service Account User on the project (it deploys the
 # other services too), so nothing is granted to it here. The service runs as the existing read-only cloud0-reader
@@ -15,12 +15,16 @@
 # The repo is public, so identifiers go to GitHub repository secrets, never into the workflow: the project id and
 # number, plus CLOUD0_GCP_PROJECTS, CLOUD0_BIGQUERY_PROJECT, CLOUD0_BILLING_EXPORT_TABLE and the optional
 # CLOUD0_BILLING_ACCOUNT_ID / CLOUD0_OPENROUTER_API_KEY / CLOUD0_IAC_REPO / CLOUD0_GITHUB_APP_ID /
-# CLOUD0_GITHUB_APP_INSTALLATION_ID / CLOUD0_JOBS_AUDIENCE / CLOUD0_JOBS_INVOKERS / CLOUD0_MCP_TOKEN / CLOUD0_PUBLIC_URL /
+# CLOUD0_GITHUB_APP_INSTALLATION_ID / CLOUD0_JOBS_AUDIENCE / CLOUD0_JOBS_INVOKERS / CLOUD0_PUBLIC_URL /
 # CLOUD0_ZER0_ISSUER / CLOUD0_ZER0_TENANT, read from the environment or ./.env (values are never printed).
+# Real secrets go to Secret Manager instead, readable only by cloud0-reader, and Cloud Run reads them at start-up:
+# cloud0-database-url (above), cloud0-zer0-client-secret (CLOUD0_ZER0_CLIENT_SECRET) and the optional
+# cloud0-mcp-token (CLOUD0_MCP_TOKEN, from the environment or ./.env). A new version is added only when the value
+# differs from the current one.
 # Zer0 sign-in (README -> Sign in with Zer0) is the only way into cloud0, and the deploy refuses to run without it:
-# CLOUD0_ZER0_ISSUER, CLOUD0_ZER0_TENANT and CLOUD0_PUBLIC_URL as above, plus CLOUD0_ZER0_CLIENT_ID and
-# CLOUD0_ZER0_CLIENT_SECRET, the OIDC client registered in Zer0 for cloud0, read from the environment only (the
-# production client secret does not belong in a local .env) and stored as repository secrets:
+# CLOUD0_ZER0_ISSUER, CLOUD0_ZER0_TENANT and CLOUD0_PUBLIC_URL as above, plus CLOUD0_ZER0_CLIENT_ID (repository
+# secret) and CLOUD0_ZER0_CLIENT_SECRET (Secret Manager), the OIDC client registered in Zer0 for cloud0, read from
+# the environment only (the production client secret does not belong in a local .env):
 #   CLOUD0_ZER0_CLIENT_ID=cloud0 CLOUD0_ZER0_CLIENT_SECRET='<from Zer0>' bash deploy/provision.sh
 # Cloud Run goes into CLOUD0_BIGQUERY_PROJECT unless PROJECT is set.
 #
@@ -38,6 +42,9 @@ WIF_POOL=github
 WIF_PROVIDER=cloud0-github
 GITHUB_APP_SECRET=cloud0-github-app-key
 LABELS_SECRET=cloud0-labels-key
+DATABASE_URL_SECRET=cloud0-database-url
+ZER0_CLIENT_SECRET_SECRET=cloud0-zer0-client-secret
+MCP_TOKEN_SECRET=cloud0-mcp-token
 SQL_INSTANCE="${SQL_INSTANCE:-ai-agent-db}"
 DB_NAME=cloud0
 DB_USER=cloud0_app
@@ -67,6 +74,25 @@ put() {
   if [ -z "$2" ]; then echo "SKIPPED $1 (not set)"; return 0; fi
   printf '%s' "$2" | gh secret set "$1" -R "$GH_REPO"
   echo "SET     $1"
+}
+
+# sm_put NAME VALUE stores VALUE as the latest version of Secret Manager secret NAME (created if missing; value on
+# stdin, never printed; no new version when it is unchanged) and lets cloud0-reader read it. Empty VALUE = skipped.
+sm_put() {
+  if [ -z "$2" ]; then echo "SKIPPED secret $1 (not set)"; return 0; fi
+  if ! gcloud secrets describe "$1" "${G[@]}" >/dev/null 2>&1; then
+    gcloud secrets create "$1" --replication-policy automatic "${G[@]}" >/dev/null
+    created "secret $1"
+  fi
+  if [ "$(gcloud secrets versions access latest --secret "$1" "${G[@]}" 2>/dev/null || true)" = "$2" ]; then
+    exists "secret $1 (latest version already holds this value)"
+  else
+    printf '%s' "$2" | gcloud secrets versions add "$1" --data-file=- "${G[@]}" >/dev/null
+    created "version of secret $1"
+  fi
+  retry gcloud secrets add-iam-policy-binding "$1" --member "serviceAccount:$RUN_SA" \
+    --role roles/secretmanager.secretAccessor "${G[@]}"
+  granted "cloud0-reader: roles/secretmanager.secretAccessor on $1"
 }
 
 # Value of an env var, else of the same key in ./.env.
@@ -134,7 +160,7 @@ done
 [ -n "$SQL_IP" ] || die "$SQL_INSTANCE has no private IP (set SQL_PRIVATE_IP)"
 DB_PASSWORD=""
 if gcloud sql users list --instance "$SQL_INSTANCE" "${G[@]}" --format='value(name)' | grep -qx "$DB_USER"; then
-  exists "sql-user $DB_USER (password not shown again; rotate: gcloud sql users set-password $DB_USER --instance $SQL_INSTANCE, then update the CLOUD0_DATABASE_URL secret)"
+  exists "sql-user $DB_USER (password not shown again; rotate: gcloud sql users set-password $DB_USER --instance $SQL_INSTANCE, then add a version to the $DATABASE_URL_SECRET secret)"
 else
   # 32 random URL-safe base64 chars; the fixed tail meets Cloud SQL's policy (lower, upper, digit, symbol) every time.
   DB_PASSWORD="$(head -c 24 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')Aa1-"
@@ -146,7 +172,7 @@ else
   DATABASE_URL="postgres://${DB_USER}:${DB_PASSWORD}@${SQL_IP}:5432/${DB_NAME}?sslmode=require"
   printf 'CLOUD0_DATABASE_URL=%s\n' "$DATABASE_URL" >> .env.cloudrun
   echo "SAVED   CLOUD0_DATABASE_URL to .env.cloudrun"
-  put CLOUD0_DATABASE_URL "$DATABASE_URL"
+  sm_put "$DATABASE_URL_SECRET" "$DATABASE_URL"
 fi
 if gcloud sql databases list --instance "$SQL_INSTANCE" "${G[@]}" --format='value(name)' | grep -qx "$DB_NAME"; then
   exists "database $DB_NAME"
@@ -239,14 +265,18 @@ echo "== GitHub repository secrets ($GH_REPO)"
 put GCP_PROJECT_ID "$PROJECT"
 put GCP_PROJECT_NUMBER "$PROJECT_NUMBER"
 for k in CLOUD0_GCP_PROJECTS CLOUD0_BIGQUERY_PROJECT CLOUD0_BILLING_EXPORT_TABLE CLOUD0_BILLING_ACCOUNT_ID CLOUD0_OPENROUTER_API_KEY \
-  CLOUD0_IAC_REPO CLOUD0_GITHUB_APP_ID CLOUD0_GITHUB_APP_INSTALLATION_ID CLOUD0_JOBS_AUDIENCE CLOUD0_JOBS_INVOKERS CLOUD0_MCP_TOKEN CLOUD0_PUBLIC_URL \
+  CLOUD0_IAC_REPO CLOUD0_GITHUB_APP_ID CLOUD0_GITHUB_APP_INSTALLATION_ID CLOUD0_JOBS_AUDIENCE CLOUD0_JOBS_INVOKERS CLOUD0_PUBLIC_URL \
   CLOUD0_ZER0_ISSUER CLOUD0_ZER0_TENANT; do
   put "$k" "$(setting "$k")"
 done
 put CLOUD0_ZER0_CLIENT_ID "${CLOUD0_ZER0_CLIENT_ID:-}"
-put CLOUD0_ZER0_CLIENT_SECRET "${CLOUD0_ZER0_CLIENT_SECRET:-}"
-# CLOUD0_DATABASE_URL was set above when the database user was created; it keeps its value on re-runs.
-if [ -z "${CLOUD0_ZER0_CLIENT_SECRET:-}" ] && ! gh secret list -R "$GH_REPO" | grep -q '^CLOUD0_ZER0_CLIENT_SECRET\b'; then
+
+echo "== Runtime secrets (Secret Manager)"
+# cloud0-database-url was stored above when the database user was created; it keeps its value on re-runs.
+sm_put "$ZER0_CLIENT_SECRET_SECRET" "${CLOUD0_ZER0_CLIENT_SECRET:-}"
+sm_put "$MCP_TOKEN_SECRET" "$(setting CLOUD0_MCP_TOKEN)"
+if [ -z "${CLOUD0_ZER0_CLIENT_SECRET:-}" ] \
+   && [ -z "$(gcloud secrets versions list "$ZER0_CLIENT_SECRET_SECRET" --filter=state=ENABLED --limit=1 --format='value(name)' "${G[@]}" 2>/dev/null || true)" ]; then
   echo "NOTE    the deploy needs Zer0 sign-in: re-run with CLOUD0_ZER0_CLIENT_ID and CLOUD0_ZER0_CLIENT_SECRET set (README -> Sign in with Zer0)"
 fi
 if [ -n "${CLOUD0_ZER0_CLIENT_SECRET:-}" ]; then
