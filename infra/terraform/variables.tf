@@ -49,9 +49,3 @@ variable "artifact_repository" {
   type        = string
   default     = "cloud0"
 }
-
-variable "manage_alerts_secret" {
-  description = "Create the cloud0-alerts-key secret container (its key version is added out of band, never through Terraform)."
-  type        = bool
-  default     = false
-}
