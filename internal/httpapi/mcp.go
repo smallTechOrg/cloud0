@@ -22,7 +22,8 @@ import (
 // Read-only MCP server for Zer0 (spec/mcp.md). Streamable HTTP, stateless,
 // JSON responses only. It reads stored snapshots and notes; it never calls
 // BigQuery and never writes. Auth is a bearer token (CLOUD0_MCP_TOKEN), not
-// the cloud0 password, and the route bypasses the password gate only.
+// the cloud0 password, and the route bypasses the password gate only. Tool
+// calls may also carry the person's identity (X-Zer0-Identity, mcp_identity.go).
 
 const (
 	mcpPath            = "/mcp"
@@ -151,14 +152,15 @@ func (d Deps) mcpHandler() http.Handler {
 			}
 			writeRPC(w, http.StatusOK, req.ID, map[string]any{"tools": list}, nil)
 		case "tools/call":
-			d.mcpCall(w, r.Context(), req)
+			d.mcpCall(w, r, req)
 		default:
 			writeRPC(w, http.StatusOK, req.ID, nil, &rpcError{-32601, "Method not found: " + req.Method})
 		}
 	})
 }
 
-func (d Deps) mcpCall(w http.ResponseWriter, ctx context.Context, req rpcRequest) {
+func (d Deps) mcpCall(w http.ResponseWriter, r *http.Request, req rpcRequest) {
+	ctx := r.Context()
 	var p struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
@@ -175,6 +177,10 @@ func (d Deps) mcpCall(w http.ResponseWriter, ctx context.Context, req rpcRequest
 	}
 	if tool == nil {
 		writeRPC(w, http.StatusOK, req.ID, nil, &rpcError{-32602, "Unknown tool: " + p.Name})
+		return
+	}
+	if refusal := d.mcpIdentity(r, tool); refusal != "" {
+		writeRPC(w, http.StatusOK, req.ID, mcpToolError(refusal), nil)
 		return
 	}
 	args := map[string]any{}
@@ -220,6 +226,7 @@ type mcpTool struct {
 	name, description string
 	schema            map[string]any
 	page              string // dashboard tab the result links to (mcpURL)
+	minRole           string // least cloud0 role a Zer0 identity needs; "" = viewer (every tool is a read)
 	run               func(d Deps, ctx context.Context, args map[string]any) (map[string]any, error)
 }
 

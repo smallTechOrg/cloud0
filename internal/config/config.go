@@ -48,6 +48,20 @@ const (
 	EnvJobsInvokers         = "CLOUD0_JOBS_INVOKERS"
 )
 
+// Environment variables of Zer0 identity (the Zer0 identity contract v1):
+// identity on MCP calls and "Sign in with Google" through Zer0.
+const (
+	EnvZer0Issuer       = "CLOUD0_ZER0_ISSUER"
+	EnvZer0ClientID     = "CLOUD0_ZER0_CLIENT_ID"
+	EnvZer0ClientSecret = "CLOUD0_ZER0_CLIENT_SECRET"
+	EnvZer0Tenant       = "CLOUD0_ZER0_TENANT"
+	EnvRequireIdentity  = "CLOUD0_REQUIRE_IDENTITY"
+	EnvLegacyLogin      = "CLOUD0_LEGACY_LOGIN"
+)
+
+// tenantPattern is a Zer0 tenant slug.
+var tenantPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,30}$`)
+
 // TablePattern is the shape a fully-qualified BigQuery table id must have.
 var TablePattern = regexp.MustCompile(`^[A-Za-z0-9-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+$`)
 
@@ -135,6 +149,24 @@ type Config struct {
 	// no trailing slash (https://cloud0.example.com). MCP results link to the
 	// dashboard with it; empty = results carry no `url`.
 	PublicURL string
+
+	// Zer0 identity (spec/architecture.md → Zer0 identity). Zer0Issuer and
+	// Zer0Tenant turn on verification of X-Zer0-Identity on /mcp; with
+	// Zer0ClientID and Zer0ClientSecret too, "Sign in with Google" through
+	// Zer0 replaces the password on the web. Zer0ClientSecret is a secret:
+	// never printed; Redacted() reports only set/unset.
+	Zer0Issuer       string
+	Zer0ClientID     string
+	Zer0ClientSecret string
+	Zer0Tenant       string
+	// RequireIdentity (CLOUD0_REQUIRE_IDENTITY) refuses MCP tool calls
+	// without a valid X-Zer0-Identity header; false (default) lets them run
+	// as before, logged as "no identity".
+	RequireIdentity bool
+	// LegacyLogin (CLOUD0_LEGACY_LOGIN) keeps CLOUD0_PASSWORD working as a
+	// break-glass sign-in while Zer0 sign-in is on. Without Zer0 sign-in the
+	// password works as before whatever this says.
+	LegacyLogin bool
 
 	// Test-only knobs, read here so every variable has one home.
 	SmokeWeek isoweek.Week
@@ -280,6 +312,8 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 	}
 
+	errs = append(errs, loadZer0(get, &cfg)...)
+
 	cfg.SmokeWeek, err = loadWeek(get, "CLOUD0_SMOKE_WEEK", DefaultSmokeWeek)
 	if err != nil {
 		errs = append(errs, err)
@@ -321,7 +355,18 @@ func (c Config) Redacted() map[string]any {
 	if c.GitHubAppKeyFile != "" {
 		appKey = "set"
 	}
+	zer0Secret := "unset"
+	if c.Zer0ClientSecret != "" {
+		zer0Secret = "set"
+	}
 	return map[string]any{
+		"zer0_issuer":           c.Zer0Issuer,
+		"zer0_tenant":           c.Zer0Tenant,
+		"zer0_client_id":        c.Zer0ClientID,
+		"zer0_client_secret":    zer0Secret,
+		"zer0_sign_in":          c.Zer0WebConfigured(),
+		"require_identity":      c.RequireIdentity,
+		"legacy_login":          c.LegacyLogin,
 		"iac_repo":              c.IaCRepo,
 		"iac_branch":            c.IaCBranch,
 		"iac_dir":               c.IaCDir,
@@ -448,6 +493,79 @@ func (c Config) IaCProjectDir(project string) string {
 
 // JobsConfigured reports whether /api/v1/jobs/* can authenticate callers.
 func (c Config) JobsConfigured() bool { return len(c.JobsAudiences) > 0 && len(c.JobsInvokers) > 0 }
+
+// loadZer0 reads and cross-checks the Zer0 variables. All unset = Zer0 off.
+func loadZer0(get func(string) string, cfg *Config) []error {
+	var errs []error
+	cfg.Zer0Issuer = strings.TrimRight(get(EnvZer0Issuer), "/")
+	cfg.Zer0ClientID = get(EnvZer0ClientID)
+	cfg.Zer0ClientSecret = get(EnvZer0ClientSecret)
+	cfg.Zer0Tenant = get(EnvZer0Tenant)
+	if cfg.Zer0Issuer != "" {
+		u, err := url.Parse(cfg.Zer0Issuer)
+		loopback := err == nil && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1")
+		if err != nil || u.Host == "" || u.RawQuery != "" || u.Fragment != "" || !(u.Scheme == "https" || (u.Scheme == "http" && loopback)) {
+			errs = append(errs, &ValidationError{EnvZer0Issuer, "must be Zer0's public https URL without query or fragment, like https://zer0.example.com"})
+		}
+		if cfg.Zer0Tenant == "" {
+			errs = append(errs, &ValidationError{EnvZer0Tenant, "is required with " + EnvZer0Issuer + ": the Zer0 tenant this cloud0 serves, e.g. smalltech"})
+		}
+	}
+	if cfg.Zer0Tenant != "" {
+		if !tenantPattern.MatchString(cfg.Zer0Tenant) {
+			errs = append(errs, &ValidationError{EnvZer0Tenant, fmt.Sprintf("must be a tenant slug like smalltech, got %q", cfg.Zer0Tenant)})
+		}
+		if cfg.Zer0Issuer == "" {
+			errs = append(errs, &ValidationError{EnvZer0Issuer, "is required with " + EnvZer0Tenant})
+		}
+	}
+	if cfg.Zer0ClientID != "" || cfg.Zer0ClientSecret != "" {
+		if cfg.Zer0ClientID == "" || cfg.Zer0ClientSecret == "" || cfg.Zer0Issuer == "" || cfg.Zer0Tenant == "" {
+			errs = append(errs, &ValidationError{EnvZer0ClientID, "Zer0 sign-in needs all of " + EnvZer0Issuer + ", " + EnvZer0ClientID + ", " + EnvZer0ClientSecret + " and " + EnvZer0Tenant})
+		}
+		if cfg.PublicURL == "" {
+			errs = append(errs, &ValidationError{"CLOUD0_PUBLIC_URL", "is required with Zer0 sign-in: the redirect URI is CLOUD0_PUBLIC_URL/auth/zer0/callback"})
+		}
+	}
+	var err error
+	if cfg.RequireIdentity, err = loadBool(get, EnvRequireIdentity); err != nil {
+		errs = append(errs, err)
+	} else if cfg.RequireIdentity && cfg.Zer0Issuer == "" {
+		errs = append(errs, &ValidationError{EnvRequireIdentity, "needs " + EnvZer0Issuer + " and " + EnvZer0Tenant + " to verify identities"})
+	}
+	if cfg.LegacyLogin, err = loadBool(get, EnvLegacyLogin); err != nil {
+		errs = append(errs, err)
+	} else if cfg.LegacyLogin && cfg.Password == "" {
+		errs = append(errs, &ValidationError{EnvLegacyLogin, "needs CLOUD0_PASSWORD (the break-glass password)"})
+	}
+	return errs
+}
+
+func loadBool(get func(string) string, name string) (bool, error) {
+	raw := get(name)
+	if raw == "" {
+		return false, nil
+	}
+	b, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, &ValidationError{name, fmt.Sprintf("must be true or false, got %q", raw)}
+	}
+	return b, nil
+}
+
+// Zer0IdentityConfigured reports whether X-Zer0-Identity can be verified.
+func (c Config) Zer0IdentityConfigured() bool { return c.Zer0Issuer != "" && c.Zer0Tenant != "" }
+
+// Zer0WebConfigured reports whether "Sign in with Google" through Zer0 is on.
+func (c Config) Zer0WebConfigured() bool {
+	return c.Zer0IdentityConfigured() && c.Zer0ClientID != "" && c.Zer0ClientSecret != ""
+}
+
+// PasswordLogin reports whether CLOUD0_PASSWORD signs people in: always when
+// it is set and Zer0 sign-in is off, else only with CLOUD0_LEGACY_LOGIN=true.
+func (c Config) PasswordLogin() bool {
+	return c.Password != "" && (!c.Zer0WebConfigured() || c.LegacyLogin)
+}
 
 // IsPostgresURL reports whether s is a Postgres connection URL (what
 // CLOUD0_DATABASE_URL holds) rather than a SQLite file path.

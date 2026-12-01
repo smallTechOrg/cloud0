@@ -12,7 +12,8 @@ Contract mirrors tools0's `spec/mcp.md`. Code: `internal/httpapi/mcp.go`.
 - **Auth:** `Authorization: Bearer <token>`, compared in constant time against `CLOUD0_MCP_TOKEN` (comma-separated
   list allowed). Unset or empty = **disabled**: every call is 401. Missing or wrong token: HTTP 401 with a JSON-RPC
   error body. The route bypasses the `CLOUD0_PASSWORD` login gate (an agent cannot sign in) but never the bearer check;
-  the cloud0 password is not accepted as an MCP token.
+  the cloud0 password is not accepted as an MCP token. Tool calls may also carry the person's identity
+  (`X-Zer0-Identity`, see *Identity* below).
 
 ## Read-only, snapshots only
 
@@ -87,5 +88,34 @@ rows exist but MCP is weekly), and anything below the resource name (Cloud Run r
 ## Identity and visibility
 
 cloud0 is single-tenant and company-internal; it has no per-user visibility rules. The tools therefore do **not**
-declare `audience`, `conversation` or `asker_slack_id`, so Zer0 does not inject them. Access control is the bearer
-token alone: give it only to Zer0, and let Zer0 decide who may ask about spend.
+declare `audience`, `conversation` or `asker_slack_id`, so Zer0 does not inject them. The bearer token
+authenticates Zer0 (the service); the person asking is identified by `X-Zer0-Identity` (below).
+
+## Identity (Zer0 identity contract v1, section A)
+
+Code: `internal/zer0` (verification), `internal/httpapi/mcp_identity.go` (enforcement).
+
+- Zer0 keeps sending the bearer token **and** adds `X-Zer0-Identity: <JWT>` naming the person.
+- On when `CLOUD0_ZER0_ISSUER` and `CLOUD0_ZER0_TENANT` are set. Verification: RS256 signature with a key from the
+  issuer's JWKS (found through `{iss}/.well-known/openid-configuration`; cached for the response's max-age, at most
+  1 h; an unknown `kid` triggers one refetch, at most every 10 s), `iss` = the configured issuer, `aud` contains
+  `cloud0`, `exp`/`iat` with 60 s skew and `exp - iat ≤ 300 s`, `typ` = `zer0-identity`, `sub` present, `tenant` =
+  `CLOUD0_ZER0_TENANT`.
+- Roles: `roles` holds the person's cloud0 roles (`viewer < editor < admin`). Every tool is a read and needs
+  `viewer`+. Tools that change something would need `editor`+ (none exist).
+- Only `tools/call` is checked. `initialize`, `ping` and `tools/list` are not filtered (Zer0 filters what it offers).
+- A refused call is a **tool result** with `isError: true` and a plain reason, never a JSON-RPC error:
+
+  | Case | Text |
+  |---|---|
+  | no cloud0 role (or only tenant roles) | You don't have access to cloud0. Ask a Zer0 admin. |
+  | token for another tenant | You don't have access to cloud0 in this organisation. Ask a Zer0 admin. |
+  | invalid token (signature, iss, aud, expired, typ, unknown kid, malformed) | Your Zer0 identity could not be verified, so cloud0 refused the call. Try again; if it keeps failing, tell a Zer0 admin. |
+  | Zer0's discovery/JWKS unreachable | cloud0 could not check your Zer0 identity right now (Zer0's signing keys did not load). Try again shortly. |
+  | header missing and `CLOUD0_REQUIRE_IDENTITY=true` | cloud0 needs to know who is asking, and this call carried no Zer0 identity. Ask through Zer0. |
+
+- Rollout: `CLOUD0_REQUIRE_IDENTITY` (default `false`). False: a call without the header runs as before and is
+  logged with `identity: "no identity"`; a call **with** the header is always verified and enforced. True: a missing
+  or invalid header is refused. If the header arrives while `CLOUD0_ZER0_ISSUER` is unset there is nothing to verify
+  against: it is ignored and logged (`REQUIRE_IDENTITY=true` without an issuer is a startup error).
+- Logging (`msg: "mcp identity"`): `sub`, `tenant`, `tool`, role and `decision`. The token is never logged.

@@ -182,7 +182,9 @@ export default function AccessRequestsPanel({ refreshToken }: { refreshToken: nu
       </div>
       <p className={styles.note} data-testid="access-note">
         Sent with the Request access form on the public landing page. <strong>Approve</strong> and <strong>Decline</strong> only record your decision here:
-        nothing is emailed and no account is created. Onboarding is manual for now, so reply to the requester yourself.
+        nothing is emailed and no account is created. Onboarding is manual for now, so reply to the requester yourself. To let
+        someone in, a Zer0 admin gives their Google account a cloud0 role in Zer0 (viewer to look, editor to change notes
+        and rules, admin for refresh and settings); they then use Sign in with Google.
       </p>
       {banner ? <ErrorBanner banner={banner} onDismiss={() => setBanner(null)} /> : null}
       {requests === null ? (

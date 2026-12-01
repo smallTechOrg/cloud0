@@ -355,3 +355,73 @@ func TestLoad_PublicURLIsOptionalAndNormalised(t *testing.T) {
 		}
 	}
 }
+
+func TestLoad_Zer0(t *testing.T) {
+	// Unset: Zer0 off, the password alone signs in.
+	m := minimal()
+	m["CLOUD0_PASSWORD"] = "pw"
+	cfg, err := Load(env(m))
+	if err != nil || cfg.Zer0IdentityConfigured() || cfg.Zer0WebConfigured() || !cfg.PasswordLogin() || cfg.RequireIdentity {
+		t.Fatalf("unset: %+v %v", cfg, err)
+	}
+
+	// Issuer + tenant only: MCP identity on, web sign-in unchanged.
+	m["CLOUD0_ZER0_ISSUER"] = "https://zer0.example.com/"
+	m["CLOUD0_ZER0_TENANT"] = "smalltech"
+	m["CLOUD0_REQUIRE_IDENTITY"] = "true"
+	cfg, err = Load(env(m))
+	if err != nil || !cfg.Zer0IdentityConfigured() || cfg.Zer0WebConfigured() || !cfg.PasswordLogin() || !cfg.RequireIdentity ||
+		cfg.Zer0Issuer != "https://zer0.example.com" {
+		t.Fatalf("identity only: %+v %v", cfg, err)
+	}
+
+	// Full set: web sign-in on, the password off unless CLOUD0_LEGACY_LOGIN=true.
+	m["CLOUD0_ZER0_CLIENT_ID"] = "cloud0"
+	m["CLOUD0_ZER0_CLIENT_SECRET"] = "very-secret-value"
+	m["CLOUD0_PUBLIC_URL"] = "https://cloud0.smalltech.in"
+	cfg, err = Load(env(m))
+	if err != nil || !cfg.Zer0WebConfigured() || cfg.PasswordLogin() {
+		t.Fatalf("web: %+v %v", cfg, err)
+	}
+	if s := fmt.Sprint(cfg.Redacted()); strings.Contains(s, "very-secret-value") || !strings.Contains(s, "zer0_client_secret:set") {
+		t.Fatalf("redacted: %s", s)
+	}
+	m["CLOUD0_LEGACY_LOGIN"] = "true"
+	if cfg, err = Load(env(m)); err != nil || !cfg.PasswordLogin() {
+		t.Fatalf("legacy: %v", err)
+	}
+
+	bad := []struct {
+		name, variable string
+		set            map[string]string
+	}{
+		{"issuer without tenant", "CLOUD0_ZER0_TENANT", map[string]string{"CLOUD0_ZER0_ISSUER": "https://zer0.example.com"}},
+		{"tenant without issuer", "CLOUD0_ZER0_ISSUER", map[string]string{"CLOUD0_ZER0_TENANT": "smalltech"}},
+		{"http issuer", "CLOUD0_ZER0_ISSUER", map[string]string{"CLOUD0_ZER0_ISSUER": "http://zer0.example.com", "CLOUD0_ZER0_TENANT": "smalltech"}},
+		{"bad tenant", "CLOUD0_ZER0_TENANT", map[string]string{"CLOUD0_ZER0_ISSUER": "https://zer0.example.com", "CLOUD0_ZER0_TENANT": "Small Tech"}},
+		{"client id without secret", "CLOUD0_ZER0_CLIENT_ID", map[string]string{"CLOUD0_ZER0_ISSUER": "https://z.example.com", "CLOUD0_ZER0_TENANT": "smalltech",
+			"CLOUD0_ZER0_CLIENT_ID": "cloud0", "CLOUD0_PUBLIC_URL": "https://c.example.com"}},
+		{"web sign-in without public URL", "CLOUD0_PUBLIC_URL", map[string]string{"CLOUD0_ZER0_ISSUER": "https://z.example.com", "CLOUD0_ZER0_TENANT": "smalltech",
+			"CLOUD0_ZER0_CLIENT_ID": "cloud0", "CLOUD0_ZER0_CLIENT_SECRET": "s"}},
+		{"require identity without issuer", "CLOUD0_REQUIRE_IDENTITY", map[string]string{"CLOUD0_REQUIRE_IDENTITY": "true"}},
+		{"require identity not a bool", "CLOUD0_REQUIRE_IDENTITY", map[string]string{"CLOUD0_REQUIRE_IDENTITY": "yes please"}},
+		{"legacy login without password", "CLOUD0_LEGACY_LOGIN", map[string]string{"CLOUD0_LEGACY_LOGIN": "true"}},
+	}
+	for _, tc := range bad {
+		m := minimal()
+		for k, v := range tc.set {
+			m[k] = v
+		}
+		_, err := Load(env(m))
+		var ve *ValidationError
+		if err == nil || !errors.As(err, &ve) || !strings.Contains(err.Error(), tc.variable) {
+			t.Errorf("%s: err = %v, want one naming %s", tc.name, err, tc.variable)
+		}
+	}
+	// A loopback http issuer is allowed (local Zer0).
+	m = minimal()
+	m["CLOUD0_ZER0_ISSUER"], m["CLOUD0_ZER0_TENANT"] = "http://127.0.0.1:8090", "smalltech"
+	if _, err := Load(env(m)); err != nil {
+		t.Errorf("loopback issuer: %v", err)
+	}
+}

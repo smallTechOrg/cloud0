@@ -15,8 +15,14 @@
 # The repo is public, so identifiers go to GitHub repository secrets, never into the workflow: the project id and
 # number, plus CLOUD0_GCP_PROJECTS, CLOUD0_BIGQUERY_PROJECT, CLOUD0_BILLING_EXPORT_TABLE and the optional
 # CLOUD0_BILLING_ACCOUNT_ID / CLOUD0_OPENROUTER_API_KEY / CLOUD0_IAC_REPO / CLOUD0_GITHUB_APP_ID /
-# CLOUD0_GITHUB_APP_INSTALLATION_ID / CLOUD0_JOBS_AUDIENCE / CLOUD0_JOBS_INVOKERS / CLOUD0_MCP_TOKEN / CLOUD0_PUBLIC_URL, read from the environment or ./.env
-# (values are never printed).
+# CLOUD0_GITHUB_APP_INSTALLATION_ID / CLOUD0_JOBS_AUDIENCE / CLOUD0_JOBS_INVOKERS / CLOUD0_MCP_TOKEN / CLOUD0_PUBLIC_URL /
+# CLOUD0_ZER0_ISSUER / CLOUD0_ZER0_TENANT, read from the environment or ./.env (values are never printed).
+# Zer0 sign-in (README -> Sign in with Zer0): CLOUD0_ZER0_CLIENT_ID and CLOUD0_ZER0_CLIENT_SECRET, the OIDC client
+# registered in Zer0 for cloud0, are read from the environment only (in .env they would switch local runs to Zer0
+# sign-in too) and stored as repository secrets like CLOUD0_PASSWORD:
+#   CLOUD0_ZER0_CLIENT_ID=cloud0 CLOUD0_ZER0_CLIENT_SECRET='<from Zer0>' bash deploy/provision.sh
+# With all four Zer0 secrets and CLOUD0_PUBLIC_URL set, CLOUD0_PASSWORD is optional (only the break-glass path, with
+# the repository variable CLOUD0_LEGACY_LOGIN=true).
 # CLOUD0_PASSWORD (required by the deploy: the URL is public) is read from the environment only, never .env, where it
 # would also put local runs and the e2e suite behind the password:
 #   CLOUD0_PASSWORD='<a long random password>' bash deploy/provision.sh     (or: gh secret set CLOUD0_PASSWORD)
@@ -237,15 +243,23 @@ echo "== GitHub repository secrets ($GH_REPO)"
 put GCP_PROJECT_ID "$PROJECT"
 put GCP_PROJECT_NUMBER "$PROJECT_NUMBER"
 for k in CLOUD0_GCP_PROJECTS CLOUD0_BIGQUERY_PROJECT CLOUD0_BILLING_EXPORT_TABLE CLOUD0_BILLING_ACCOUNT_ID CLOUD0_OPENROUTER_API_KEY \
-  CLOUD0_IAC_REPO CLOUD0_GITHUB_APP_ID CLOUD0_GITHUB_APP_INSTALLATION_ID CLOUD0_JOBS_AUDIENCE CLOUD0_JOBS_INVOKERS CLOUD0_MCP_TOKEN CLOUD0_PUBLIC_URL; do
+  CLOUD0_IAC_REPO CLOUD0_GITHUB_APP_ID CLOUD0_GITHUB_APP_INSTALLATION_ID CLOUD0_JOBS_AUDIENCE CLOUD0_JOBS_INVOKERS CLOUD0_MCP_TOKEN CLOUD0_PUBLIC_URL \
+  CLOUD0_ZER0_ISSUER CLOUD0_ZER0_TENANT; do
   put "$k" "$(setting "$k")"
 done
 put CLOUD0_PASSWORD "${CLOUD0_PASSWORD:-}"
+put CLOUD0_ZER0_CLIENT_ID "${CLOUD0_ZER0_CLIENT_ID:-}"
+put CLOUD0_ZER0_CLIENT_SECRET "${CLOUD0_ZER0_CLIENT_SECRET:-}"
 # CLOUD0_DATABASE_URL was set above when the database user was created; it keeps its value on re-runs.
-if [ -z "${CLOUD0_PASSWORD:-}" ] && ! gh secret list -R "$GH_REPO" | grep -q '^CLOUD0_PASSWORD\b'; then
-  echo "NOTE    the deploy needs CLOUD0_PASSWORD: gh secret set CLOUD0_PASSWORD -R $GH_REPO"
+if [ -z "${CLOUD0_PASSWORD:-}" ] && ! gh secret list -R "$GH_REPO" | grep -q '^CLOUD0_PASSWORD\b' \
+   && ! gh secret list -R "$GH_REPO" | grep -q '^CLOUD0_ZER0_CLIENT_SECRET\b'; then
+  echo "NOTE    the deploy needs CLOUD0_PASSWORD (or Zer0 sign-in): gh secret set CLOUD0_PASSWORD -R $GH_REPO"
+fi
+if [ -n "${CLOUD0_ZER0_CLIENT_SECRET:-}" ]; then
+  echo "NOTE    register this exact redirect URI for the cloud0 client in Zer0: $(setting CLOUD0_PUBLIC_URL)/auth/zer0/callback"
+  echo "NOTE    optional repository variables: gh variable set CLOUD0_REQUIRE_IDENTITY -b true / gh variable set CLOUD0_LEGACY_LOGIN -b true -R $GH_REPO"
 fi
 
 echo
 echo "Done. Deploy by pushing to main or the v0.1 feature branch, or: gh workflow run deploy-cloudrun.yml -R $GH_REPO --ref <branch>"
-echo "Then open the service URL and sign in with the CLOUD0_PASSWORD value."
+echo "Then open the service URL and sign in (Sign in with Google when Zer0 sign-in is configured, else the CLOUD0_PASSWORD value)."

@@ -211,6 +211,70 @@ Body: `{"body": "text"}`. Non-empty → upsert, 200 as GET. Empty string (after 
 | any other non-`/api` path | `index.html` (landing), 200 |
 | `/api/v1/*` unmatched | 404 `not_found` envelope |
 
+## Access (2026-12-01): Zer0 sign-in, roles, the password
+
+Two ways in, both optional. Neither configured (local use) = no gate, everyone is `admin`.
+
+- **Zer0 sign-in** (Zer0 identity contract v1, section B), on when `CLOUD0_ZER0_ISSUER`, `CLOUD0_ZER0_CLIENT_ID`,
+  `CLOUD0_ZER0_CLIENT_SECRET`, `CLOUD0_ZER0_TENANT` and `CLOUD0_PUBLIC_URL` are set. "Sign in with Google" through Zer0,
+  then cloud0's **own** session. Code: `internal/httpapi/auth.go`, `auth_zer0.go`, `internal/zer0`.
+- **The password** (below): alone when Zer0 sign-in is off; with Zer0 sign-in on, only when `CLOUD0_LEGACY_LOGIN=true`
+  (break-glass; sessions and Basic auth count as `admin`). Otherwise `/api/v1/login` is an unknown path and Basic auth
+  is ignored.
+
+### Roles
+
+The person's role for cloud0 in the tenant (`roles` claim; highest wins), `viewer < editor < admin`:
+
+| Least role | Requests |
+|---|---|
+| `viewer` | every `GET`/`HEAD` (pages, `/app`, all reads) and `POST /api/v1/attribution/explain` |
+| `editor` | every other `POST`/`PUT`/`PATCH`/`DELETE`: week notes, attribution rules/seed/propose, targets, alert routing/preview/apply/adopt, label preview/apply |
+| `admin` | `POST /api/v1/refresh`, `PUT /api/v1/settings`, `PUT /api/v1/limits`, `GET`/`PATCH /api/v1/access-requests` |
+
+Too low a role: **403** `forbidden` ("This needs the editor role for cloud0; you are viewer.", hint: ask a Zer0 admin,
+then sign out and in again). Public paths (below) and `/api/jobs/*`, `/mcp` are unaffected.
+
+### Sign-in flow
+
+1. `GET /auth/zer0/login?next=<path>` (public) creates `state`, `nonce` and a PKCE verifier (32 random bytes each,
+   base64url), stores them with the safe `next` in the `cloud0_zer0_login` cookie (HttpOnly, SameSite=Lax,
+   Path=/auth/zer0/, 10 min, HMAC-signed), and answers `302` to Zer0's `authorization_endpoint` (from discovery) with
+   `response_type=code`, `client_id`, `redirect_uri=CLOUD0_PUBLIC_URL/auth/zer0/callback`,
+   `scope=openid email profile`, `state`, `nonce`, `code_challenge` (S256), `code_challenge_method=S256` and
+   `tenant=CLOUD0_ZER0_TENANT`. Zer0 unreachable → `303 /login?error=unavailable`.
+2. `GET /auth/zer0/callback?code&state` (public; the exact redirect URI registered in Zer0) clears the pending cookie
+   (one attempt per start), checks it is present and unexpired, then `state` (constant time) before anything else,
+   then Zer0's `error`, then exchanges the code at `token_endpoint` (`client_secret_basic`,
+   `grant_type=authorization_code`, `code`, `redirect_uri`, `code_verifier`), then verifies the `id_token` like an
+   identity token (`spec/mcp.md → Identity`) but with `aud` = client id, lifetime ≤ 10 min, no `typ`, and `nonce` =
+   the stored nonce. Success: `cloud0_user` cookie (HttpOnly, SameSite=Lax, Secure over HTTPS, 12 h, HMAC-signed with
+   a key derived from the client secret; holds `sub`, `email`, `name`, `tenant`, role, expiry) and `303` to `next`
+   (same-site path, `/` and anything unsafe mean `/app`). Failure: `303 /login?error=<reason>`, no cookie:
+   `expired` (no/expired pending cookie), `state`, `denied` (Zer0 sent `error`), `exchange` (token endpoint refused,
+   e.g. a PKCE or code failure), `token` (ID token invalid, nonce mismatch), `tenant`, `no_access` (no cloud0 role).
+   Logs `zer0 sign-in` with `sub`, `tenant`, role and decision, or `zer0 sign-in failed` with the reason; never a
+   token or code.
+3. Role changes in Zer0 apply at the next sign-in (within 12 h). A session for another tenant or with no role is
+   ignored.
+
+### `GET /api/v1/session` (public)
+Which sign-in this server offers and who is signed in. `Cache-Control: no-store`. 200:
+```json
+{"sign_in": {"zer0": true, "password": false}, "signed_in": true,
+ "user": {"method": "zer0", "email": "ada@smalltech.in", "name": "Ada", "tenant": "smalltech", "role": "editor"}}
+```
+`user` is `null` when not signed in; `method` is `zer0`, `password` or `none` (no gate: `signed_in: true`, role `admin`).
+
+### `POST /auth/logout`
+Clears `cloud0_user` and `cloud0_session` and answers `303 /`. Ends cloud0's session only; "sign out everywhere" is
+Zer0's `/logout`. Other methods: 405.
+
+### Access requests and Zer0 roles
+The landing page's Request access form stays the way in for someone with no role. Approve/Decline in the Access
+requests tab (admin) only record the decision; access itself is granted by a Zer0 tenant owner/admin giving the
+person's Google account a cloud0 role in Zer0, after which they use Sign in with Google.
+
 ## Password access (optional, `CLOUD0_PASSWORD`)
 
 Off when `CLOUD0_PASSWORD` is unset (local use): nothing below applies and `/api/v1/login` is an unknown path. When set (Cloud Run), every page and API call needs the password. There is no username.
@@ -219,7 +283,7 @@ Off when `CLOUD0_PASSWORD` is unset (local use): nothing below applies and `/api
 - **Scripts** may instead send the password with HTTP Basic auth; the username is ignored (`curl -u :PASSWORD`).
 - **A wrong password** (sign-in or Basic auth) is answered after a 1 s delay, to slow guessing; the password itself should be long and random.
 - **Without either:** a page request answers `303` to `/login?next=<path>`; an API request answers `401 unauthorized` (envelope, hint names both ways in). No `WWW-Authenticate` header is sent, so the browser never shows its own sign-in dialog.
-- **Public (no password):** the landing page `/` (`/index.html`, `/index.txt` and the root-level `/__next.*.txt` payloads), `/login` (`/login.html`, `/login.txt`, `/login/*`), `/_next/*`, `/icon.svg`, `/favicon.ico`, `/robots.txt`, and `POST /api/v1/access-requests`. Paths that are not already clean (`/_next/../app`) are never public. Everything else, `/app` and every other `/api/v1` call included, is gated as above.
+- **Public (no sign-in):** `GET /api/v1/session`, `/auth/zer0/login`, `/auth/zer0/callback`, `/auth/logout`, the landing page `/` (`/index.html`, `/index.txt` and the root-level `/__next.*.txt` payloads), `/login` (`/login.html`, `/login.txt`, `/login/*`), `/_next/*`, `/icon.svg`, `/favicon.ico`, `/robots.txt`, and `POST /api/v1/access-requests`. Paths that are not already clean (`/_next/../app`) are never public. Everything else, `/app` and every other `/api/v1` call included, is gated as above.
 - **Signed in:** `GET`/`HEAD /` with a valid session cookie answers `302` to `/app`. After sign-in, `/login` sends the browser to its same-origin `next` (where `/` means `/app`), else `/app`.
 
 ### `POST /api/v1/login`
@@ -238,7 +302,7 @@ Body (≤ 16 KiB, unknown fields rejected): `{"name": "…", "email": "…", "co
 - **429** `rate_limited` with `Retry-After`: more than 5 POSTs from one client IP in a rolling hour (in memory, per instance; the IP is the first `X-Forwarded-For` hop, else the peer address; every POST counts, honeypot and invalid ones included), or 200 requests stored in the last 24 h across all senders.
 - Stored: `ip_hash` = sha256(server-side salt derived from `CLOUD0_PASSWORD` + IP), never the raw IP; `user_agent` truncated to 256 characters.
 
-### `GET /api/v1/access-requests` (password)
+### `GET /api/v1/access-requests` (signed in, admin)
 Query: `status` = `new|approved|declined|all` (default `all`), `limit` 1–200 (default 50), `before` = an id (cursor). Newest first. 200:
 ```json
 {"access_requests": [{"id": 3, "created_at": "2026-12-01T09:00:00Z", "name": "Ada", "email": "ada@example.com",
@@ -247,8 +311,8 @@ Query: `status` = `new|approved|declined|all` (default `all`), `limit` 1–200 (
 ```
 `next_before` is `null` on the last page; `counts` covers every request whatever the filter. 400 `invalid_request` for a bad parameter.
 
-### `PATCH /api/v1/access-requests/{id}` (password)
-Body `{"status": "approved" | "declined" | "new"}`. 200 the updated request; `handled_at` is set to now for approved/declined and cleared for new. Approving only records the decision (onboarding is manual). 400 `invalid_request`, 404 `not_found`.
+### `PATCH /api/v1/access-requests/{id}` (signed in, admin)
+Body `{"status": "approved" | "declined" | "new"}`. 200 the updated request; `handled_at` is set to now for approved/declined and cleared for new. Approving only records the decision (onboarding is manual: with Zer0 sign-in, a Zer0 admin grants a cloud0 role). 400 `invalid_request`, 404 `not_found`.
 
 ## Phase 2 additions (frozen)
 

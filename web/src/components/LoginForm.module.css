@@ -89,3 +89,38 @@
 .alt a {
   color: var(--accent);
 }
+
+a.primary {
+  display: block;
+  text-align: center;
+  text-decoration: none;
+}
+
+a.primary:focus-visible,
+.secondary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.secondary {
+  font: inherit;
+  font-weight: 600;
+  padding: 0.5rem 0.9rem;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.secondary:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.divider {
+  margin: -0.2rem 0 -0.4rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+  text-align: center;
+}
