@@ -15,6 +15,7 @@ import (
 	"github.com/smallTechOrg/cloud0/internal/runhealth"
 	"github.com/smallTechOrg/cloud0/internal/store"
 	"github.com/smallTechOrg/cloud0/internal/webui"
+	"github.com/smallTechOrg/cloud0/internal/zer0"
 )
 
 // Deps is everything the handlers need; main wires it once.
@@ -52,6 +53,11 @@ type Deps struct {
 	CloudRun runhealth.Source
 	// SummaryTimeout bounds each GET /summary check; 0 means summary.DefaultTimeout.
 	SummaryTimeout time.Duration
+	// Zer0 verifies Zer0 tokens (X-Zer0-Identity on /mcp, ID tokens of web
+	// sign-in); nil means one built from CLOUD0_ZER0_ISSUER/_TENANT when set.
+	Zer0 *zer0.Verifier
+
+	web *zer0Web // Zer0 web sign-in; set by NewHandler when configured
 }
 
 func (d Deps) now() time.Time {
@@ -62,9 +68,16 @@ func (d Deps) now() time.Time {
 }
 
 // NewHandler builds the full routing tree: request logging around the
-// password check (when CLOUD0_PASSWORD is set), around the API and the UI.
-// Exposed for httptest-based tests.
+// sign-in gate (auth.go: Zer0 sign-in and/or CLOUD0_PASSWORD), around the API
+// and the UI. Exposed for httptest-based tests.
 func NewHandler(deps Deps) http.Handler {
+	if deps.Zer0 == nil && deps.Config.Zer0IdentityConfigured() {
+		deps.Zer0 = zer0.NewVerifier(deps.Config.Zer0Issuer, deps.Config.Zer0Tenant)
+		deps.Zer0.Now = deps.now
+	}
+	if deps.Config.Zer0WebConfigured() && deps.Zer0 != nil {
+		deps.web = newZer0Web(deps.Config, deps.Zer0, deps.now, deps.Logger)
+	}
 	if deps.UI == nil {
 		deps.UI = webui.Handler()
 	}
@@ -75,9 +88,17 @@ func NewHandler(deps Deps) http.Handler {
 	registerRoutes(mux, deps)
 	mux.Handle(mcpPath, deps.mcpHandler())
 	mux.Handle("/", deps.UI)
+	if deps.web != nil {
+		mux.HandleFunc(zer0StartPath, deps.web.handleStart)
+		mux.HandleFunc(zer0CallbackURL, deps.web.handleCallback)
+	}
 	var h http.Handler = mux
-	if deps.Config.Password != "" {
-		h = newPasswordGate(deps.Config.Password, deps.now).wrap(h)
+	gate := &authGate{web: deps.web}
+	if deps.Config.PasswordLogin() {
+		gate.pw = newPasswordGate(deps.Config.Password, deps.now)
+	}
+	if gate.pw != nil || gate.web != nil {
+		h = gate.wrap(h)
 	}
 	return logging.Requests(deps.Logger)(h)
 }

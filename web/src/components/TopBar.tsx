@@ -1,3 +1,5 @@
+import type { SessionInfo } from '@/lib/api';
+import { LOGOUT_PATH } from '@/lib/login';
 import type { AppConfig, Health, RefreshRequest, Scope, WeekID } from '@/lib/types';
 import { RefreshButtons } from './RefreshButtons';
 import { ScopeSelect } from './ScopeSelect';
@@ -20,6 +22,8 @@ interface Props {
   onRefreshAll: () => void;
   /** "Run #8 ok · 2,345 rows · 41.9 MB billed · 8.1 s" or "Last run 09:05Z ok · …" */
   statusText: string;
+  /** Who is signed in (GET /api/v1/session); null while loading or when unknown. */
+  session?: SessionInfo | null;
 }
 
 export function TopBar(p: Props) {
@@ -43,6 +47,7 @@ export function TopBar(p: Props) {
           </span>
           <ConnectionStatus connection={p.connection} health={p.health} />
         </div>
+        <SignedIn session={p.session ?? null} />
       </div>
       {p.running ? (
         <div
@@ -79,5 +84,23 @@ function ConnectionStatus({ connection, health }: { connection: Connection; heal
     <span className={`${styles.conn} ${bq?.status === 'error' ? styles.connWarn : styles.connOk}`} data-testid="api-status">
       <span className={styles.dot} aria-hidden="true" /> connected · v{health.version} · {bqText}
     </span>
+  );
+}
+
+/** The signed-in person, their cloud0 role and "Sign out" (ends cloud0's own session only). */
+export function SignedIn({ session }: { session: SessionInfo | null }) {
+  const user = session?.user;
+  if (!user || user.method === 'none') return null;
+  const who = user.method === 'password' ? 'Password sign-in' : (user.name || user.email || 'Signed in');
+  return (
+    <form method="post" action={LOGOUT_PATH} className={styles.user} data-testid="signed-in">
+      <span className={styles.userName} title={user.email ?? undefined}>
+        {who}
+      </span>
+      <span className={styles.userRole}>{user.role}</span>
+      <button type="submit" className={styles.signOut}>
+        Sign out
+      </button>
+    </form>
   );
 }

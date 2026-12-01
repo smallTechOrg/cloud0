@@ -154,6 +154,24 @@ function query(params: Record<string, string | number | undefined>): string {
 
 // ---- Endpoints (one function per spec/api.md entry) -------------------------
 
+/** Who is signed in, and which sign-in this server offers (public; spec/api.md → Access). */
+export interface SessionInfo {
+  sign_in: { zer0: boolean; password: boolean };
+  signed_in: boolean;
+  user: {
+    /** "zer0" (Sign in with Google), "password" (break-glass / legacy) or "none" (no sign-in on this server). */
+    method: 'zer0' | 'password' | 'none';
+    email?: string;
+    name?: string;
+    tenant?: string;
+    role: 'viewer' | 'editor' | 'admin';
+  } | null;
+}
+
+export function getSession(): Promise<SessionInfo> {
+  return request<SessionInfo>('/session');
+}
+
 /** Signs in with CLOUD0_PASSWORD; the server sets the session cookie. */
 export function postLogin(password: string): Promise<{ ok: true }> {
   return request<{ ok: true }>('/login', jsonInit('POST', { password }));

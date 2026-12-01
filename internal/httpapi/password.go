@@ -6,14 +6,15 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"net/http"
-	"net/url"
 	"path"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// Password access (CLOUD0_PASSWORD, spec/api.md → Password access). Browsers
+// Password access (CLOUD0_PASSWORD, spec/api.md → Password access). With Zer0
+// sign-in on (auth.go) the password only works when CLOUD0_LEGACY_LOGIN=true,
+// as a break-glass path, and a password session counts as admin. Browsers
 // sign in once on /login (one password field) and get a signed session
 // cookie; scripts may send the password with HTTP Basic auth instead, the
 // username ignored. No WWW-Authenticate challenge is ever sent, so the browser
@@ -122,35 +123,9 @@ func public(r *http.Request) bool {
 // verifies a Google OIDC ID token instead of the cloud0 password).
 func isJobPath(p string) bool { return strings.HasPrefix(path.Clean(p), jobsPrefix+"/") }
 
+// wrap puts next behind the password alone (no Zer0 sign-in); see authGate.
 func (g *passwordGate) wrap(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == apiPrefix+"/login" {
-			if r.Method != http.MethodPost {
-				writeError(w, r, nil, ErrMethodNotAllowed())
-				return
-			}
-			g.handleLogin(w, r)
-			return
-		}
-		// A signed-in browser opening the landing page goes straight to the app.
-		if r.URL.Path == "/" && (r.Method == http.MethodGet || r.Method == http.MethodHead) && g.validSession(r) {
-			http.Redirect(w, r, appPath, http.StatusFound)
-			return
-		}
-		// Job endpoints authenticate with a Google OIDC token of their own.
-		// /mcp has its own bearer-token check (mcp.go); it is never open.
-		// POST /api/v1/access-requests is the landing page's public form.
-		if public(r) || isPublicAccessRequest(r) || isJobPath(r.URL.Path) || r.URL.Path == mcpPath || g.validSession(r) || g.basicOK(r) {
-			next.ServeHTTP(w, r)
-			return
-		}
-		if strings.HasPrefix(r.URL.Path, "/api/") {
-			e := &APIError{Status: http.StatusUnauthorized, Code: "unauthorized", Message: "Sign in to cloud0 first."}
-			writeError(w, r, nil, e.WithHint("Open cloud0 in a browser and enter the password, or send it with HTTP Basic auth and no username (curl -u :PASSWORD)."))
-			return
-		}
-		http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusSeeOther)
-	})
+	return (&authGate{pw: g}).wrap(next)
 }
 
 func (g *passwordGate) handleLogin(w http.ResponseWriter, r *http.Request) {

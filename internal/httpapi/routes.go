@@ -46,6 +46,8 @@ const apiPrefix = "/api/v1"
 func registerRoutes(mux *http.ServeMux, deps Deps) *router {
 	r := newRouter(mux, deps)
 	r.handle(http.MethodGet, apiPrefix+"/health", deps.handleHealth)
+	r.handle(http.MethodGet, sessionPath, deps.handleSession)
+	r.handle(http.MethodPost, logoutPath, deps.handleLogout)
 	r.handle(http.MethodGet, apiPrefix+"/config", deps.handleConfig)
 	r.handle(http.MethodGet, apiPrefix+"/cost/table", deps.handleCostTable)
 	r.handle(http.MethodPost, apiPrefix+"/refresh", deps.handleRefresh)

@@ -42,8 +42,8 @@ func TestPasswordGate_TheAppAndEverythingElseStayPrivate(t *testing.T) {
 	}
 }
 
-// Every registered /api/v1 route except the two public ones (login, POST
-// access-requests) still answers 401 without the password, whatever the method.
+// Every registered /api/v1 route except the public ones (login, POST
+// access-requests, GET session) still answers 401 without the password, whatever the method.
 func TestPasswordGate_EveryAPIRouteStillNeedsThePassword(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	mux := http.NewServeMux()
@@ -61,7 +61,7 @@ func TestPasswordGate_EveryAPIRouteStillNeedsThePassword(t *testing.T) {
 			if !strings.HasPrefix(p, apiPrefix+"/") {
 				continue // /api/jobs/* authenticate with OIDC, outside the gate (covered in jobs_test.go)
 			}
-			if m == http.MethodPost && p == accessRequestsPath {
+			if (m == http.MethodPost && p == accessRequestsPath) || (m == http.MethodGet && p == sessionPath) {
 				continue
 			}
 			if m == http.MethodGet {

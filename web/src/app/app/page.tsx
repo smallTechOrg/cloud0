@@ -35,6 +35,8 @@ import {
   getConfig,
   getCostTable,
   getHealth,
+  getSession,
+  type SessionInfo,
   getRuns,
   getSettings,
   postRefresh,
@@ -115,6 +117,12 @@ export default function Page() {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [health, setHealth] = useState<Health | null>(null);
   const [connection, setConnection] = useState<Connection>('connecting');
+  const [session, setSession] = useState<SessionInfo | null>(null);
+  useEffect(() => {
+    getSession()
+      .then(setSession)
+      .catch(() => setSession(null)); // the top bar then just shows no person
+  }, []);
   const [banners, setBanners] = useState<BannerData[]>([]);
 
   const showBanner = useCallback((banner: BannerData) => {
@@ -443,6 +451,7 @@ export default function Page() {
         onRefreshWeek={() => refreshWeek(week)}
         onRefreshAll={refreshAll}
         statusText={refreshStatusText}
+        session={session}
       />
 
       {banners.length > 0 ? (
