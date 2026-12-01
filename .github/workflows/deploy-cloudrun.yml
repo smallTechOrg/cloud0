@@ -240,7 +240,7 @@ jobs:
           # reached on its private IP through Direct VPC egress, so instances are interchangeable.
           gcloud run deploy "$SERVICE" --region "$REGION" --image "$IMAGE" \
             --service-account "cloud0-reader@${PROJECT}.iam.gserviceaccount.com" \
-            --allow-unauthenticated --port 8087 --execution-environment gen2 \
+            --allow-unauthenticated --no-default-url --port 8087 --execution-environment gen2 \
             --cpu 1 --memory 512Mi --min-instances 0 --max-instances 3 --cpu-throttling --no-cpu-boost \
             --concurrency 80 --timeout 900 --revision-suffix "$SUFFIX" \
             --network default --subnet default --vpc-egress private-ranges-only \
@@ -248,11 +248,11 @@ jobs:
           # After a rollback, traffic stays pinned to the old revision; send it to this one.
           gcloud run services update-traffic "$SERVICE" --region "$REGION" --to-latest --quiet
 
-          echo "url=$(gcloud run services describe "$SERVICE" --region "$REGION" --format 'value(status.url)')" >> "$GITHUB_OUTPUT"
 
       - name: Health check
         env:
-          URL: ${{ steps.deploy.outputs.url }}
+          # The service has no run.app URL (--no-default-url): it is reached only at its domain.
+          URL: ${{ secrets.CLOUD0_PUBLIC_URL || 'https://cloud0.smalltech.in' }}
           CLOUD0_PASSWORD: ${{ secrets.CLOUD0_PASSWORD }}
           ZER0_SIGN_IN: ${{ secrets.CLOUD0_ZER0_ISSUER != '' && secrets.CLOUD0_ZER0_TENANT != '' && secrets.CLOUD0_ZER0_CLIENT_ID != '' && secrets.CLOUD0_ZER0_CLIENT_SECRET != '' }}
           CLOUD0_LEGACY_LOGIN: ${{ vars.CLOUD0_LEGACY_LOGIN }}
