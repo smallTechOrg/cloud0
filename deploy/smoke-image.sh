@@ -44,14 +44,18 @@ echo "2. serve: sign-in flow"
 start
 code="$(curl -s -m 10 -o /dev/null -w '%{http_code}' "${URL}/health")"
 [ "$code" = 401 ] || fail "an API call without the password got $code, want 401"
-page="$(curl -s -m 10 -o /dev/null -w '%{http_code} %{redirect_url}' "${SITE}/")"
-[ "$page" = "303 ${SITE}/login?next=%2F" ] || fail "a page without the password got '$page', want 303 to /login"
+curl -fs -m 10 "${SITE}/" | grep -q 'Request access' || fail "the public landing page at / did not render"
+page="$(curl -s -m 10 -o /dev/null -w '%{http_code} %{redirect_url}' "${SITE}/app")"
+[ "$page" = "303 ${SITE}/login?next=%2Fapp" ] || fail "the app without the password got '$page', want 303 to /login"
+code="$(curl -s -m 10 -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+  -d '{"name":"Smoke Test","email":"smoke@example.com"}' "${URL}/access-requests")"
+[ "$code" = 202 ] || fail "a public access request got $code, want 202"
 curl -fs -m 10 "${SITE}/login" | grep -q 'Sign in' || fail "the /login page did not render"
 JAR="$(mktemp)"
 curl -fsS -m 10 -c "$JAR" -X POST -d "{\"password\":\"${PASSWORD}\"}" "${URL}/login" >/dev/null
 code="$(curl -s -m 10 -b "$JAR" -o /dev/null -w '%{http_code}' "${URL}/health")"
 [ "$code" = 200 ] || fail "the session from /api/v1/login got $code, want 200"
-echo "   API 401, page -> /login, signing in gives a working session"
+echo "   API 401, landing page public, app -> /login, access request accepted, signing in gives a working session"
 
 echo "3. a week note survives replacing the container"
 curl -fsS -m 10 -u "$AUTH" -X PUT -H 'Content-Type: application/json' \
