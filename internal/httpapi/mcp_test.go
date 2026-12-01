@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/smallTechOrg/cloud0/internal/billing"
 	"github.com/smallTechOrg/cloud0/internal/isoweek"
 	"github.com/smallTechOrg/cloud0/internal/store"
 	"github.com/smallTechOrg/cloud0/internal/testenv"
@@ -131,7 +134,7 @@ func TestMCP_Protocol(t *testing.T) {
 
 	_, m = f.mcp(t, "tok", http.MethodPost, rpc(3, "tools/list", ""))
 	tools := m["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 4 {
+	if len(tools) != 7 {
 		t.Fatalf("tools = %d", len(tools))
 	}
 	for _, x := range tools {
@@ -234,5 +237,417 @@ func TestMCP_ToolErrors(t *testing.T) {
 	_, m := f.mcp(t, "tok", http.MethodPost, rpc(1, "tools/call", `{"name":"nope"}`))
 	if m["error"].(map[string]any)["code"].(float64) != -32602 {
 		t.Fatalf("unknown tool: %v", m)
+	}
+}
+
+// mcpRichRows adds two labelled Cloud Run services to the Phase 1 dataset.
+// W41 net 150 (api 10); W42 net 348 (api 30-5, worker 8).
+func mcpRichRows() []billing.Row {
+	run := func(week, svc, app string, gross, credits float64) billing.Row {
+		r := fakeRow(week, "project-a", "Cloud Run", "CPU Allocation Time", strp("projects/1/locations/us/services/"+svc), gross, credits)
+		r.LabelsJSON = strp(`[{"key":"app","value":"` + app + `"}]`)
+		return r
+	}
+	return append(append([]billing.Row{}, phase1Rows...),
+		run("2026-W41", "api", "web", 10, 0), run("2026-W42", "api", "web", 30, -5), run("2026-W42", "worker", "batch", 8, 0))
+}
+
+// newMCPRichFixture is the MCP fixture with attribution wired (bdFakeEngine),
+// the richer dataset for W41 and W42, and an optional CLOUD0_PUBLIC_URL.
+func newMCPRichFixture(t *testing.T, publicURL string) *fixture {
+	t.Helper()
+	ctx := context.Background()
+	st, err := store.Open(ctx, testenv.TempDB(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cfg := testConfig(t)
+	cfg.MCPTokens, cfg.PublicURL = []string{"tok"}, publicURL
+	now := phase1Now
+	src := &fakeSource{rows: mcpRichRows()}
+	f := newFixtureOn(t, st, cfg, src, &now)
+	f.deps.Attribution = bdDeps()
+	f.srv.Close()
+	f.srv = httptest.NewServer(NewHandler(f.deps))
+	t.Cleanup(f.srv.Close)
+	f.refreshWeek(t, "2026-W41")
+	f.refreshWeek(t, "2026-W42")
+	t.Cleanup(func() { // MCP is snapshot-only: the tools must never have fetched
+		if src.calls != 2 {
+			t.Errorf("billing source fetched %d times, want only the 2 fixture refreshes", src.calls)
+		}
+	})
+	return f
+}
+
+// okTool calls a tool and returns its structuredContent, failing on isError.
+func (f *fixture) okTool(t *testing.T, name, args string) map[string]any {
+	t.Helper()
+	r := f.callTool(t, name, args)
+	if r["isError"] == true {
+		t.Fatalf("%s %s: %v", name, args, r["content"])
+	}
+	return r["structuredContent"].(map[string]any)
+}
+
+// errTool calls a tool and returns the isError text.
+func (f *fixture) errTool(t *testing.T, name, args string) string {
+	t.Helper()
+	r := f.callTool(t, name, args)
+	if r["isError"] != true {
+		t.Fatalf("%s %s: want isError, got %v", name, args, r)
+	}
+	return r["content"].([]any)[0].(map[string]any)["text"].(string)
+}
+
+func itemsBy(t *testing.T, list any) map[string]map[string]any {
+	t.Helper()
+	out := map[string]map[string]any{}
+	for _, x := range list.([]any) {
+		m := x.(map[string]any)
+		out[m["name"].(string)] = m
+	}
+	return out
+}
+
+// eq reports whether a JSON value is the number want.
+func eq(a any, want float64) bool {
+	f, ok := a.(float64)
+	return ok && math.Abs(f-want) < 1e-6
+}
+
+var mcpAllCalls = map[string]string{
+	"list_weeks":         `{"from":"2026-W41","to":"2026-W42"}`,
+	"get_weekly_costs":   `{"week":"2026-W42"}`,
+	"get_cost_breakdown": `{"week":"2026-W42","by":"project"}`,
+	"get_cost_trend":     `{"name":"Cloud SQL","from":"2026-W41","to":"2026-W42"}`,
+	"get_top_movers":     `{"week":"2026-W42"}`,
+	"get_anomalies":      `{"from":"2026-W41","to":"2026-W42"}`,
+	"get_notes":          `{"from":"2026-W41","to":"2026-W42"}`,
+}
+
+func TestMCP_URL(t *testing.T) {
+	with := newMCPRichFixture(t, "https://cloud0.example.com")
+	without := newMCPRichFixture(t, "")
+	_, m := with.mcp(t, "tok", http.MethodPost, rpc(3, "tools/list", ""))
+	tools := m["result"].(map[string]any)["tools"].([]any)
+	if len(tools) != len(mcpAllCalls) {
+		t.Fatalf("tools = %d, calls = %d", len(tools), len(mcpAllCalls))
+	}
+	for _, x := range tools {
+		tool := x.(map[string]any)
+		name := tool["name"].(string)
+		if !strings.Contains(tool["description"].(string), "`url`") {
+			t.Errorf("%s: description does not mention the dashboard link", name)
+		}
+		if got := with.okTool(t, name, mcpAllCalls[name])["url"]; got != "https://cloud0.example.com/#cost" {
+			t.Errorf("%s: url = %v", name, got)
+		}
+		if sc := without.okTool(t, name, mcpAllCalls[name]); sc["url"] != nil {
+			t.Errorf("%s: url without CLOUD0_PUBLIC_URL = %v", name, sc["url"])
+		}
+	}
+	// Failures carry no link.
+	if r := with.callTool(t, "get_weekly_costs", `{}`); r["isError"] != true || r["structuredContent"] != nil {
+		t.Fatalf("error result = %v", r)
+	}
+}
+
+func TestMCP_CreditsAndProvenance(t *testing.T) {
+	f := newMCPRichFixture(t, "")
+	for name, args := range map[string]string{
+		"get_weekly_costs":   `{"week":"2026-W42"}`,
+		"get_cost_breakdown": `{"week":"2026-W42","by":"sku"}`,
+		"get_top_movers":     `{"week":"2026-W42","by":"project"}`,
+	} {
+		sc := f.okTool(t, name, args)
+		// W42: gross 393, credits -45 (vm-b -10, LB -30, api -5), net 348.
+		cr := sc["credits"].(map[string]any)
+		if !eq(cr["gross"], 393) || !eq(cr["credits"], -45) || !eq(cr["net"], 348) || !eq(cr["credits_pct_of_gross"], 45.0/393*100) {
+			t.Errorf("%s: credits = %v", name, cr)
+		}
+		snap := sc["snapshot"].(map[string]any)
+		src := snap["source"].(map[string]any)
+		if snap["fetched_at"] != "2026-10-26T09:00:00Z" || snap["status_at_fetch"] != "final" || snap["stale"] != false ||
+			num(snap["run_id"]) == 0 || snap["formula"] == "" || len(snap["projects"].([]any)) != 2 ||
+			src["job_id"] != "job-fake-1" || src["name"] == "" || !eq(snap["all_projects_total"].(map[string]any)["net"], 348) {
+			t.Errorf("%s: snapshot = %v", name, snap)
+		}
+		if strings.Contains(strings.ToLower(f.callTool(t, name, args)["content"].([]any)[0].(map[string]any)["text"].(string)), "select ") {
+			t.Errorf("%s: result leaks the SQL text", name)
+		}
+	}
+	most := f.okTool(t, "get_weekly_costs", `{"week":"2026-W42"}`)["credits"].(map[string]any)["most_credited"].([]any)
+	if len(most) != 3 || !eq(most[0].(map[string]any)["credits"], -30) || most[0].(map[string]any)["service"] == nil {
+		t.Fatalf("most_credited = %v", most)
+	}
+	// Multi-week results name the snapshot behind each week.
+	wk := f.okTool(t, "list_weeks", `{"from":"2026-W42","to":"2026-W42"}`)["weeks"].([]any)[0].(map[string]any)
+	if s := wk["snapshot"].(map[string]any); s["fetched_at"] == nil || num(s["run_id"]) == 0 || !eq(wk["total"].(map[string]any)["credits"], -45) {
+		t.Fatalf("list_weeks week = %v", wk)
+	}
+}
+
+func TestMCP_CostBreakdown(t *testing.T) {
+	f := newMCPRichFixture(t, "")
+
+	sc := f.okTool(t, "get_cost_breakdown", `{"week":"2026-W42","by":"project"}`)
+	it := itemsBy(t, sc["items"])
+	if len(it) != 2 || !eq(it["project-a"]["net"], 228) || !eq(it["project-b"]["net"], 120) || !eq(sc["total"].(map[string]any)["net"], 348) {
+		t.Fatalf("by project = %v", sc["items"])
+	}
+	if sc["items"].([]any)[0].(map[string]any)["name"] != "project-a" || sc["by"] != "project" || sc["items_truncated"] != false {
+		t.Fatalf("by project order/meta = %v", sc)
+	}
+	// project-a W41: 100 + 10 = 110 → +118.
+	if !eq(it["project-a"]["delta_abs"], 118) {
+		t.Fatalf("project delta = %v", it["project-a"])
+	}
+
+	// Service (default) agrees with get_weekly_costs.
+	sc = f.okTool(t, "get_cost_breakdown", `{"week":"2026-W42"}`)
+	svc := itemsBy(t, sc["items"])
+	weekly := f.okTool(t, "get_weekly_costs", `{"week":"2026-W42"}`)
+	for _, x := range weekly["services"].([]any) {
+		s := x.(map[string]any)
+		if num(s["net"]) != 0 && !eq(svc[s["service"].(string)]["net"], num(s["net"])) {
+			t.Fatalf("service %v: breakdown %v", s, svc)
+		}
+	}
+	compute := ""
+	for name, m := range svc {
+		if eq(m["net"], 190) {
+			compute = name
+		}
+	}
+	if compute == "" {
+		t.Fatalf("no 190 service in %v", svc)
+	}
+
+	// SKU inside a service (by column label and by raw description), then resources inside the SKU.
+	for _, name := range []string{compute, "compute engine"} {
+		sc = f.okTool(t, "get_cost_breakdown", `{"week":"2026-W42","by":"sku","service":"`+name+`"}`)
+		it = itemsBy(t, sc["items"])
+		if len(it) != 2 || !eq(it["N1 Core"]["net"], 170) || !eq(it["PD Capacity"]["net"], 20) || it["N1 Core"]["service"] != "Compute Engine" ||
+			!eq(sc["total"].(map[string]any)["net"], 190) || sc["filter"].(map[string]any)["service"] != name {
+			t.Fatalf("sku in %q = %v", name, sc)
+		}
+	}
+	sc = f.okTool(t, "get_cost_breakdown", `{"week":"2026-W42","by":"resource","service":"Compute Engine","sku":"n1 core"}`)
+	it = itemsBy(t, sc["items"])
+	if len(it) != 2 || !eq(it["projects/1/instances/vm-a"]["net"], 150) || !eq(it["projects/1/instances/vm-b"]["net"], 20) ||
+		it["projects/1/instances/vm-b"]["project"] != "project-a" || !eq(it["projects/1/instances/vm-b"]["credits"], -10) {
+		t.Fatalf("resources = %v", sc["items"])
+	}
+	// Scope narrows to one project.
+	sc = f.okTool(t, "get_cost_breakdown", `{"week":"2026-W42","by":"sku","scope":"project-b"}`)
+	if it = itemsBy(t, sc["items"]); len(it) != 2 || !eq(sc["total"].(map[string]any)["net"], 120) {
+		t.Fatalf("scoped skus = %v", sc["items"])
+	}
+
+	sc = f.okTool(t, "get_cost_breakdown", `{"week":"2026-W42","by":"cloud_run_service"}`)
+	it = itemsBy(t, sc["items"])
+	if len(it) != 2 || !eq(it["api"]["net"], 25) || !eq(it["api"]["delta_abs"], 15) || !eq(it["api"]["delta_pct"], 150) ||
+		!eq(it["worker"]["net"], 8) || it["worker"]["project"] != "project-a" || !eq(sc["total"].(map[string]any)["net"], 33) {
+		t.Fatalf("cloud run = %v", sc["items"])
+	}
+
+	sc = f.okTool(t, "get_cost_breakdown", `{"week":"2026-W42","by":"label","label_key":"app"}`)
+	it = itemsBy(t, sc["items"])
+	if len(it) != 3 || !eq(it["web"]["net"], 25) || !eq(it["batch"]["net"], 8) || !eq(it["(no label)"]["net"], 315) || sc["labels_captured"] != true {
+		t.Fatalf("label app = %v", sc)
+	}
+	sc = f.okTool(t, "get_cost_breakdown", `{"week":"2026-W42","by":"label","label_key":"team"}`)
+	if it = itemsBy(t, sc["items"]); len(it) != 1 || !eq(it["(no label)"]["net"], 348) {
+		t.Fatalf("label team = %v", sc["items"])
+	}
+
+	// Product / environment come from the attribution engine (bdFakeEngine).
+	sc = f.okTool(t, "get_cost_breakdown", `{"week":"2026-W42","by":"product"}`)
+	it = itemsBy(t, sc["items"])
+	if !eq(it["alpha"]["net"], 170) || !eq(it["beta"]["net"], 60) || it["alpha"]["kind"] != "product" || !eq(sc["total"].(map[string]any)["net"], 348) {
+		t.Fatalf("by product = %v", sc["items"])
+	}
+	sc = f.okTool(t, "get_cost_breakdown", `{"week":"2026-W42","by":"environment"}`)
+	if it = itemsBy(t, sc["items"]); !eq(it["prod"]["net"], 210) || !eq(it["dev"]["net"], 20) {
+		t.Fatalf("by environment = %v", sc["items"])
+	}
+
+	// Bounded: the rest is summed in `other` so the total still reconciles.
+	sc = f.okTool(t, "get_cost_breakdown", `{"week":"2026-W42","by":"sku","top":2}`)
+	other := sc["other"].(map[string]any)
+	if len(sc["items"].([]any)) != 2 || sc["items_truncated"] != true || num(sc["item_count"]) != 6 || num(other["count"]) != 4 {
+		t.Fatalf("truncated = %v", sc)
+	}
+	sum := num(other["net"])
+	for _, x := range sc["items"].([]any) {
+		sum += num(x.(map[string]any)["net"])
+	}
+	if !eq(sum, 348) {
+		t.Fatalf("items + other = %v, want 348", sum)
+	}
+
+	// Default week = last complete week (W43), which has no snapshot.
+	sc = f.okTool(t, "get_cost_breakdown", `{"by":"project"}`)
+	if sc["week"] != "2026-W43" || sc["available"] != false || sc["message"] == nil || len(sc["items"].([]any)) != 0 || sc["snapshot"] != nil {
+		t.Fatalf("default week = %v", sc)
+	}
+}
+
+func TestMCP_CostTrend(t *testing.T) {
+	f := newMCPRichFixture(t, "")
+	sc := f.okTool(t, "get_cost_trend", `{"name":"cloud sql","from":"2026-W41","to":"2026-W43"}`)
+	pts := sc["points"].([]any)
+	p := func(i int) map[string]any { return pts[i].(map[string]any) }
+	if len(pts) != 3 || p(0)["week"] != "2026-W43" || p(0)["available"] != false || p(0)["net"] != nil ||
+		!eq(p(1)["net"], 60) || !eq(p(1)["delta_abs"], 20) || !eq(p(1)["delta_pct"], 50) || p(1)["snapshot"].(map[string]any)["fetched_at"] == nil ||
+		!eq(p(2)["net"], 40) {
+		t.Fatalf("points = %v", pts)
+	}
+	sum := sc["summary"].(map[string]any)
+	ch := sum["change"].(map[string]any)
+	if num(sum["weeks_with_data"]) != 2 || !eq(sum["total"].(map[string]any)["net"], 100) || !eq(sum["average_net"], 50) ||
+		sum["min"].(map[string]any)["week"] != "2026-W41" || sum["max"].(map[string]any)["week"] != "2026-W42" ||
+		ch["from_week"] != "2026-W41" || ch["to_week"] != "2026-W42" || !eq(ch["abs"], 20) || !eq(ch["pct"], 50) {
+		t.Fatalf("summary = %v", sum)
+	}
+	if sc["item"].(map[string]any)["name"] != "CloudSQL" || sc["by"] != "service" {
+		t.Fatalf("item = %v", sc["item"])
+	}
+
+	// A product, a Cloud Run service and a label value over the same weeks.
+	for args, want := range map[string][2]float64{
+		`"by":"product","name":"alpha"`:                    {100, 170},
+		`"by":"cloud_run_service","name":"API"`:            {10, 25},
+		`"by":"label","label_key":"app","name":"web"`:      {10, 25},
+		`"by":"project","name":"project-b"`:                {40, 120},
+		`"by":"sku","name":"N1 Core"`:                      {100, 170},
+		`"by":"sku","name":"db hours","scope":"project-b"`: {40, 60},
+	} {
+		sc := f.okTool(t, "get_cost_trend", `{`+args+`,"from":"2026-W41","to":"2026-W42"}`)
+		pts := sc["points"].([]any)
+		if len(pts) != 2 || !eq(pts[1].(map[string]any)["net"], want[0]) || !eq(pts[0].(map[string]any)["net"], want[1]) {
+			t.Errorf("%s: points = %v", args, pts)
+		}
+	}
+	// A week with a snapshot but no cost for the item is a zero, not a gap.
+	sc = f.okTool(t, "get_cost_trend", `{"by":"cloud_run_service","name":"worker","from":"2026-W41","to":"2026-W42"}`)
+	if w41 := sc["points"].([]any)[1].(map[string]any); w41["available"] != true || !eq(w41["net"], 0) {
+		t.Fatalf("worker W41 = %v", w41)
+	}
+	// The same name in two projects is ambiguous until scope picks one.
+	if msg := f.errTool(t, "get_cost_trend", `{"by":"resource","name":"(unattributed)","from":"2026-W42","to":"2026-W42"}`); !strings.Contains(msg, "scope") || !strings.Contains(msg, "project-b") {
+		t.Fatalf("ambiguous name: %s", msg)
+	}
+	sc = f.okTool(t, "get_cost_trend", `{"by":"resource","name":"(unattributed)","scope":"project-b","from":"2026-W42","to":"2026-W42"}`)
+	if !eq(sc["points"].([]any)[0].(map[string]any)["net"], 60) || sc["item"].(map[string]any)["project"] != "project-b" {
+		t.Fatalf("scoped unattributed = %v", sc)
+	}
+	// Default range: the last 12 weeks up to the current one.
+	if n := len(f.okTool(t, "get_cost_trend", `{"name":"Cloud SQL"}`)["points"].([]any)); n != 12 {
+		t.Fatalf("default points = %d", n)
+	}
+
+	if msg := f.errTool(t, "get_cost_trend", `{"name":"Cloud Spanner","from":"2026-W41","to":"2026-W42"}`); !strings.Contains(msg, "CloudSQL") {
+		t.Fatalf("unknown name should list the names: %s", msg)
+	}
+	for name, args := range map[string]string{
+		"missing name":    `{"from":"2026-W41"}`,
+		"name wrong type": `{"name":7}`,
+		"range too long":  `{"name":"Cloud SQL","from":"2026-W18","to":"2026-W44","limit":1,"by":"nope"}`,
+		"too many weeks":  `{"name":"Cloud SQL","limit":61}`,
+		"bad scope":       `{"name":"Cloud SQL","scope":"project-z"}`,
+	} {
+		if msg := f.errTool(t, "get_cost_trend", args); msg == "" {
+			t.Errorf("%s: empty error", name)
+		}
+	}
+}
+
+func TestMCP_TopMovers(t *testing.T) {
+	f := newMCPRichFixture(t, "")
+	sc := f.okTool(t, "get_top_movers", `{"week":"2026-W42"}`)
+	abs, pct := sc["top_by_abs"].([]any), sc["top_by_pct"].([]any)
+	m := func(l []any, i int) map[string]any { return l[i].(map[string]any) }
+	// Compute 100→190 (+90, 90%), Networking 0→60 (new), Cloud Run 10→33 (+23, 230%), Cloud SQL 40→60 (+20, 50%), Monitoring 0→5 (new).
+	if len(abs) != 5 || num(sc["mover_count"]) != 5 || !eq(m(abs, 0)["delta_abs"], 90) || !eq(m(abs, 0)["previous_net"], 100) || !eq(m(abs, 0)["net"], 190) ||
+		!eq(m(abs, 1)["delta_abs"], 60) || m(abs, 1)["new"] != true || m(abs, 1)["delta_pct"] != nil {
+		t.Fatalf("top_by_abs = %v", abs)
+	}
+	if len(pct) != 3 || !eq(m(pct, 0)["delta_pct"], 230) || !eq(m(pct, 1)["delta_pct"], 90) || !eq(m(pct, 2)["delta_pct"], 50) {
+		t.Fatalf("top_by_pct = %v", pct)
+	}
+	prev := sc["previous_week"].(map[string]any)
+	if prev["week"] != "2026-W41" || prev["available"] != true || prev["snapshot"].(map[string]any)["fetched_at"] == nil || !eq(sc["total"].(map[string]any)["delta_abs"], 198) {
+		t.Fatalf("previous_week = %v, total = %v", prev, sc["total"])
+	}
+
+	sc = f.okTool(t, "get_top_movers", `{"week":"2026-W42","top":1,"min_change":50}`)
+	if num(sc["mover_count"]) != 2 || len(sc["top_by_abs"].([]any)) != 1 || len(sc["top_by_pct"].([]any)) != 1 {
+		t.Fatalf("top/min_change = %v", sc)
+	}
+	sc = f.okTool(t, "get_top_movers", `{"week":"2026-W42","by":"cloud_run_service"}`)
+	if abs = sc["top_by_abs"].([]any); len(abs) != 2 || m(abs, 0)["name"] != "api" || !eq(m(abs, 0)["delta_abs"], 15) || m(abs, 1)["new"] != true {
+		t.Fatalf("cloud run movers = %v", abs)
+	}
+	sc = f.okTool(t, "get_top_movers", `{"week":"2026-W42","by":"product"}`)
+	if abs = sc["top_by_abs"].([]any); m(abs, 0)["name"] != "alpha" || !eq(m(abs, 0)["delta_abs"], 70) {
+		t.Fatalf("product movers = %v", abs)
+	}
+
+	// Nothing to compare with: first stored week, and a week without a snapshot (the default).
+	sc = f.okTool(t, "get_top_movers", `{"week":"2026-W41"}`)
+	if len(sc["top_by_abs"].([]any)) != 0 || sc["previous_week"].(map[string]any)["available"] != false || !strings.Contains(sc["message"].(string), "2026-W40") {
+		t.Fatalf("first week = %v", sc)
+	}
+	sc = f.okTool(t, "get_top_movers", `{}`)
+	if sc["week"] != "2026-W43" || sc["available"] != false || len(sc["top_by_pct"].([]any)) != 0 || !strings.Contains(sc["message"].(string), "No snapshot is stored for this week") {
+		t.Fatalf("default week = %v", sc)
+	}
+}
+
+func TestMCP_RicherReadErrors(t *testing.T) {
+	f := newMCPRichFixture(t, "")
+	for name, c := range map[string]struct{ tool, args, want string }{
+		"bad by":               {"get_cost_breakdown", `{"week":"2026-W42","by":"region"}`, "by must be one of"},
+		"by wrong type":        {"get_cost_breakdown", `{"week":"2026-W42","by":3}`, "by must be a string"},
+		"label without key":    {"get_cost_breakdown", `{"week":"2026-W42","by":"label"}`, "label_key"},
+		"key without label":    {"get_cost_breakdown", `{"week":"2026-W42","by":"sku","label_key":"app"}`, "label_key"},
+		"filter on product":    {"get_cost_breakdown", `{"week":"2026-W42","by":"product","service":"Cloud Run"}`, "filters work with"},
+		"filter on service":    {"get_top_movers", `{"week":"2026-W42","sku":"N1 Core"}`, "filters work with"},
+		"unknown service":      {"get_cost_breakdown", `{"week":"2026-W42","by":"sku","service":"Cloud Spanner"}`, "Known services"},
+		"unknown sku":          {"get_cost_breakdown", `{"week":"2026-W42","by":"resource","sku":"Nope"}`, "No cost for a SKU"},
+		"bad top":              {"get_cost_breakdown", `{"week":"2026-W42","top":51}`, "top must be an integer from 1 to 50"},
+		"movers bad top":       {"get_top_movers", `{"week":"2026-W42","top":0}`, "top must be an integer from 1 to 20"},
+		"movers bad min":       {"get_top_movers", `{"week":"2026-W42","min_change":-1}`, "min_change"},
+		"movers min type":      {"get_top_movers", `{"week":"2026-W42","min_change":"5"}`, "min_change"},
+		"bad week":             {"get_cost_breakdown", `{"week":"2026W42"}`, "not a valid ISO week"},
+		"future week":          {"get_top_movers", `{"week":"2027-W10"}`, "after the current week"},
+		"week before first":    {"get_cost_breakdown", `{"week":"2026-W01"}`, "before the first week"},
+		"bad scope":            {"get_top_movers", `{"scope":"project-z"}`, "scope"},
+		"trend label no key":   {"get_cost_trend", `{"name":"web","by":"label"}`, "label_key"},
+		"trend unknown filter": {"get_cost_trend", `{"name":"N1 Core","by":"sku","service":"Cloud Spanner"}`, "Known services"},
+	} {
+		if msg := f.errTool(t, c.tool, c.args); !strings.Contains(msg, c.want) {
+			t.Errorf("%s: %q does not contain %q", name, msg, c.want)
+		}
+	}
+
+	// Attribution not wired: product / environment are a tool error, not a 500 or a crash; the rest still work.
+	bare := newMCPFixture(t, []string{"tok"}, "")
+	if msg := bare.errTool(t, "get_cost_breakdown", `{"week":"2026-W42","by":"product"}`); !strings.Contains(msg, "Attribution is not configured") {
+		t.Fatalf("no attribution: %s", msg)
+	}
+	if sc := bare.okTool(t, "get_cost_breakdown", `{"week":"2026-W42","by":"project"}`); !eq(sc["total"].(map[string]any)["net"], 315) {
+		t.Fatalf("bare by project = %v", sc)
+	}
+	// Snapshots stored without labels say so.
+	sc := bare.okTool(t, "get_cost_breakdown", `{"week":"2026-W42","by":"label","label_key":"app"}`)
+	if sc["labels_captured"] != false || sc["message"] == nil {
+		t.Fatalf("no labels = %v", sc)
 	}
 }

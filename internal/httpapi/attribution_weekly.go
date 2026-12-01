@@ -5,12 +5,10 @@ import (
 	"math"
 	"net/http"
 	"sort"
-	"time"
 
 	"github.com/smallTechOrg/cloud0/internal/attribution"
 	"github.com/smallTechOrg/cloud0/internal/costtable"
 	"github.com/smallTechOrg/cloud0/internal/isoweek"
-	"github.com/smallTechOrg/cloud0/internal/store"
 )
 
 // registerAttributionWeekly wires the weekly product / environment tables:
@@ -59,90 +57,76 @@ func (d Deps) handleWeeklyBy(dim string) Handler {
 			return aerr
 		}
 
-		latest, err := store.LatestPerWeek(ctx, d.Store.DB, from.Prev(), to)
+		in, err := d.costInput(ctx, from, to, scope, now)
 		if err != nil {
 			return ErrInternal(err)
 		}
-		ids := make([]int64, 0, len(latest))
-		for _, s := range latest {
-			ids = append(ids, s.ID)
-		}
-		rows, err := store.RowsForSnapshots(ctx, d.Store.DB, ids, scope)
+		table, err := d.weeklyByTable(in, dim, eng, mode)
 		if err != nil {
-			return ErrInternal(err)
-		}
-
-		type colInfo struct {
-			label, kind string
-			net         float64 // range total, for ordering
-		}
-		cols := map[string]*colInfo{}
-		sums := map[isoweek.Week]map[string]costtable.Sum{}
-		for wk, snap := range latest {
-			groups, _, err := attribution.BuildBreakdownKeyed(bdCostRows(rows[snap.ID]), eng, dim, d.Attribution.Allocator, mode, costtable.ColumnKeyFor)
-			if err != nil {
-				if errors.Is(err, attribution.ErrInvalidAllocate) {
-					return errInvalidAllocate(string(mode))
-				}
-				return ErrInternal(err)
+			if errors.Is(err, attribution.ErrInvalidAllocate) {
+				return errInvalidAllocate(string(mode))
 			}
-			byKey := make(map[string]costtable.Sum, len(groups))
-			for _, g := range groups {
-				tot := g.Cells[attribution.ColumnTotal]
-				if g.Net == 0 && tot.Gross == 0 {
-					continue // an empty bucket (e.g. (shared) fully allocated away)
-				}
-				byKey[g.Key] = costtable.Sum{Net: g.Net, Gross: tot.Gross, Credits: tot.Credits}
-				ci := cols[g.Key]
-				if ci == nil {
-					ci = &colInfo{label: g.Label, kind: g.Kind}
-					cols[g.Key] = ci
-				}
-				if isoweek.Compare(wk, from) >= 0 {
-					ci.net += g.Net
-				}
-			}
-			sums[wk] = byKey
-		}
-
-		keys := make([]string, 0, len(cols))
-		for k := range cols {
-			keys = append(keys, k)
-		}
-		sort.Slice(keys, func(i, j int) bool {
-			a, b := cols[keys[i]], cols[keys[j]]
-			if oa, ob := groupOrder(a.kind), groupOrder(b.kind); oa != ob {
-				return oa < ob
-			}
-			if math.Abs(a.net-b.net) > 1e-9 {
-				return a.net > b.net
-			}
-			return keys[i] < keys[j]
-		})
-		groups := make([]costtable.Column, 0, len(keys))
-		for _, k := range keys {
-			groups = append(groups, costtable.Column{Key: k, Label: cols[k].label, Group: cols[k].kind})
-		}
-
-		notes, err := store.AnnotationsInRange(ctx, d.Store.DB, from, to)
-		if err != nil {
-			return ErrInternal(err)
-		}
-		settings, err := store.GetThresholds(ctx, d.Store.DB)
-		if err != nil {
-			return ErrInternal(err)
-		}
-		table, err := costtable.AssembleGrouped(costtable.GroupedInput{
-			Input: costtable.Input{From: from, To: to, Latest: latest, Annotations: notes,
-				Thresholds: costtable.ThresholdsFrom(settings), Scope: scope, Now: now.Truncate(time.Second), Settle: d.settle()},
-			Sums: sums, Groups: groups,
-		})
-		if err != nil {
 			return ErrInternal(err)
 		}
 		writeJSON(w, http.StatusOK, weeklyBreakdown{Table: table, Dimension: dim, Allocate: mode})
 		return nil
 	}
+}
+
+// weeklyByTable builds the Cost-table-shaped table of in.From..in.To with one
+// value column per product (or environment): every week's rows go through the
+// attribution engine and the (shared) allocation, then costtable adds the
+// deltas and anomaly flags.
+func (d Deps) weeklyByTable(in costtable.Input, dim string, eng attribution.Engine, mode attribution.AllocateMode) (costtable.Table, error) {
+	type colInfo struct {
+		label, kind string
+		net         float64 // range total, for ordering
+	}
+	cols := map[string]*colInfo{}
+	sums := map[isoweek.Week]map[string]costtable.Sum{}
+	for wk, snap := range in.Latest {
+		groups, _, err := attribution.BuildBreakdownKeyed(bdCostRows(in.Rows[snap.ID]), eng, dim, d.Attribution.Allocator, mode, costtable.ColumnKeyFor)
+		if err != nil {
+			return costtable.Table{}, err
+		}
+		byKey := make(map[string]costtable.Sum, len(groups))
+		for _, g := range groups {
+			tot := g.Cells[attribution.ColumnTotal]
+			if g.Net == 0 && tot.Gross == 0 {
+				continue // an empty bucket (e.g. (shared) fully allocated away)
+			}
+			byKey[g.Key] = costtable.Sum{Net: g.Net, Gross: tot.Gross, Credits: tot.Credits}
+			ci := cols[g.Key]
+			if ci == nil {
+				ci = &colInfo{label: g.Label, kind: g.Kind}
+				cols[g.Key] = ci
+			}
+			if isoweek.Compare(wk, in.From) >= 0 {
+				ci.net += g.Net
+			}
+		}
+		sums[wk] = byKey
+	}
+
+	keys := make([]string, 0, len(cols))
+	for k := range cols {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		a, b := cols[keys[i]], cols[keys[j]]
+		if oa, ob := groupOrder(a.kind), groupOrder(b.kind); oa != ob {
+			return oa < ob
+		}
+		if math.Abs(a.net-b.net) > 1e-9 {
+			return a.net > b.net
+		}
+		return keys[i] < keys[j]
+	})
+	groups := make([]costtable.Column, 0, len(keys))
+	for _, k := range keys {
+		groups = append(groups, costtable.Column{Key: k, Label: cols[k].label, Group: cols[k].kind})
+	}
+	return costtable.AssembleGrouped(costtable.GroupedInput{Input: in, Sums: sums, Groups: groups})
 }
 
 // weeklyBreakdown is the GET /cost/by-{product,environment}/weeks body: the
