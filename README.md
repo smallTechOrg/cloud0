@@ -79,7 +79,7 @@ Write tools (`spec/mcp.md → Write tools`) have no `readOnlyHint`, so Zer0 asks
 | `refresh_week` | admin | Re-fetch one week from BigQuery now. At most one refresh every 15 minutes (any refresh counts) and never while one runs. |
 | `propose_alert_change` | admin | Enable or disable a cloud0-managed alert policy by opening a pull request on the infra repo (needs `CLOUD0_IAC_REPO` and the GitHub App); returns the PR link. |
 
-**Register in Zer0:** client id `cloud0`, its client secret (into the `CLOUD0_ZER0_CLIENT_SECRET` repository secret), and the exact redirect URI **`https://cloud0.smalltech.in/auth/zer0/callback`** (`CLOUD0_PUBLIC_URL` + `/auth/zer0/callback`).
+**Register in Zer0:** client id `cloud0`, its client secret (into the Secret Manager secret `cloud0-zer0-client-secret`, read as `CLOUD0_ZER0_CLIENT_SECRET`; see Deploy to Cloud Run → Secrets), and the exact redirect URI **`https://cloud0.smalltech.in/auth/zer0/callback`** (`CLOUD0_PUBLIC_URL` + `/auth/zer0/callback`).
 
 ## 1. Configure
 
@@ -101,7 +101,7 @@ cp .env.example .env
 | `CLOUD0_PORT` | no | `8087` | Listen port (falls back to `PORT` when unset). |
 | `CLOUD0_BIND` | no | `127.0.0.1` | Bind address; the Dockerfile sets `0.0.0.0`. |
 | `CLOUD0_DB_PATH` | no | `./data/cloud0.db` | SQLite file; parent directory created if missing. |
-| `CLOUD0_DATABASE_URL` | no (yes on Cloud Run) | unset | Postgres instead of the SQLite file: `postgres://user:password@host:5432/db?sslmode=require`. Cloud Run uses the `cloud0` database on Cloud SQL. Secret. |
+| `CLOUD0_DATABASE_URL` | no (yes on Cloud Run) | unset | Postgres instead of the SQLite file: `postgres://user:password@host:5432/db?sslmode=require`. Cloud Run uses the `cloud0` database on Cloud SQL, from Secret Manager `cloud0-database-url`. Secret. |
 | `CLOUD0_FIRST_WEEK` | no | `2026-W18` | First ISO week shown / covered by Refresh all. |
 | `CLOUD0_SETTLE_HOURS` | no | `48` | Hours after a week ends before it is labelled `final`. |
 | `CLOUD0_PARTITION_MARGIN_DAYS` | no | `1` | Days added on each side of the `_PARTITIONTIME` filter. |
@@ -121,12 +121,12 @@ cp .env.example .env
 | `CLOUD0_JOBS_AUDIENCE` | no | unset | Audience(s), comma-separated, the Google OIDC ID token of a scheduled job must carry (`POST /api/jobs/spend-check`, `POST /api/jobs/refresh`). |
 | `CLOUD0_JOBS_INVOKERS` | no | unset | Comma-separated service-account emails allowed to call `/api/jobs/*`. Either unset = jobs answer `503 jobs_not_configured`. |
 | `CLOUD0_LABELS_CREDENTIALS` | no | unset | Absolute path to the **labels-writer** service-account key (a third, separate account; see "Assign products and labels"). Unset = the Attribution tab still assigns products with cloud0 rules and shows `gcloud` / Terraform for labels, but cannot write them. Secret: keep the key outside the repo. |
-| `CLOUD0_MCP_TOKEN` | no | unset | Bearer token(s), comma-separated, for the MCP endpoint `POST /mcp` used by the Zer0 master agent (see `spec/mcp.md`). Unset/empty = endpoint disabled (always 401). The route bypasses the sign-in gate but never the token check, and every tool call also needs a valid `X-Zer0-Identity`. Secret: generate with `openssl rand -hex 32`. |
+| `CLOUD0_MCP_TOKEN` | no | unset | Bearer token(s), comma-separated, for the MCP endpoint `POST /mcp` used by the Zer0 master agent (see `spec/mcp.md`). Unset/empty = endpoint disabled (always 401). The route bypasses the sign-in gate but never the token check, and every tool call also needs a valid `X-Zer0-Identity`. Secret: generate with `openssl rand -hex 32`; on Cloud Run it comes from Secret Manager `cloud0-mcp-token`. |
 | `CLOUD0_PUBLIC_URL` | yes (to serve) | unset | The address people open cloud0 at; the Zer0 redirect URI is `CLOUD0_PUBLIC_URL/auth/zer0/callback`, e.g. `https://cloud0.example.com` (absolute http(s) URL, no query or fragment; a trailing `/` is dropped). MCP results link to the dashboard with it (`url`). The deploy reads it from the `CLOUD0_PUBLIC_URL` repository secret (the repo is public). |
 | `CLOUD0_ZER0_ISSUER` | yes (to serve) | unset | Zer0's public base URL, exactly its `iss` (https; http only for localhost). Verifies sign-in ID tokens and `X-Zer0-Identity` on `/mcp`. Keys come from its OIDC discovery and JWKS (cached ≤ 1 h). |
 | `CLOUD0_ZER0_TENANT` | yes (to serve) | unset | The Zer0 tenant slug this cloud0 serves (e.g. `smalltech`); tokens for any other tenant are refused. |
 | `CLOUD0_ZER0_CLIENT_ID` | yes (to serve) | unset | cloud0's OIDC client id in Zer0 (normally `cloud0`), for Sign in with Google through Zer0 (see *Sign in with Zer0*). |
-| `CLOUD0_ZER0_CLIENT_SECRET` | yes (to serve) | unset | Its client secret. Also signs cloud0's session cookies, so rotating it signs everyone out. Secret. |
+| `CLOUD0_ZER0_CLIENT_SECRET` | yes (to serve) | unset | Its client secret. Also signs cloud0's session cookies, so rotating it signs everyone out. Secret: on Cloud Run it comes from Secret Manager `cloud0-zer0-client-secret`. |
 | `CLOUD0_SMOKE_WEEK` | tests only | `2026-W42` | A known complete, non-empty week for smoke/e2e tests. |
 | `CLOUD0_E2E_PORT` | tests only | `8097` | Port Playwright starts the binary on. |
 
@@ -454,12 +454,30 @@ Deployments go only through GitHub Actions; never deploy from a workstation.
 # working directory: repo root
 CLOUD0_ZER0_CLIENT_ID=cloud0 CLOUD0_ZER0_CLIENT_SECRET='<from Zer0>' bash deploy/provision.sh   # Alerts/Budgets read-only on Cloud Run
 bash deploy/provision.sh --github-app-key /path/to/app-key.pem      # also stores the GitHub App key so Apply opens pull requests
-gh secret set CLOUD0_ZER0_CLIENT_SECRET                              # rotate the client secret (applies on the next deploy; signs everyone out)
 ```
 
-It creates the Artifact Registry repo `cloud0`, the Cloud SQL user `cloud0_app` and the database `cloud0` it owns on the shared `ai-agent-db` instance (Postgres 17, private IP), and the Workload Identity provider `cloud0-github`, which accepts only this repo's push and workflow_dispatch runs on `main` and the v0.1 feature branch (`DEPLOY_REFS`) and lets them deploy as the shared `github-actions-deployer` account (no GCP keys are stored in GitHub). It also writes the GitHub repository secrets the deploy reads, because the repo is public: `GCP_PROJECT_ID`, `GCP_PROJECT_NUMBER`, `CLOUD0_GCP_PROJECTS`, `CLOUD0_BIGQUERY_PROJECT`, `CLOUD0_BILLING_EXPORT_TABLE`, `CLOUD0_ZER0_ISSUER`, `CLOUD0_ZER0_TENANT`, `CLOUD0_PUBLIC_URL`, `CLOUD0_ZER0_CLIENT_ID` and `CLOUD0_ZER0_CLIENT_SECRET` (these two from the environment only, never `.env`), `CLOUD0_DATABASE_URL` (built when it creates the database user; a copy goes to the gitignored `.env.cloudrun`), and, if set, `CLOUD0_BILLING_ACCOUNT_ID`, `CLOUD0_OPENROUTER_API_KEY`, `CLOUD0_IAC_REPO`, `CLOUD0_GITHUB_APP_ID`, `CLOUD0_GITHUB_APP_INSTALLATION_ID`, `CLOUD0_JOBS_AUDIENCE`, `CLOUD0_JOBS_INVOKERS` and `CLOUD0_MCP_TOKEN`. The service runs as the existing read-only `cloud0-reader` (section 10).
+It creates the Artifact Registry repo `cloud0`, the Cloud SQL user `cloud0_app` and the database `cloud0` it owns on the shared `ai-agent-db` instance (Postgres 17, private IP), and the Workload Identity provider `cloud0-github`, which accepts only this repo's push and workflow_dispatch runs on `main` and the v0.1 feature branch (`DEPLOY_REFS`) and lets them deploy as the shared `github-actions-deployer` account (no GCP keys are stored in GitHub). It also writes the GitHub repository secrets the deploy reads, because the repo is public: `GCP_PROJECT_ID`, `GCP_PROJECT_NUMBER`, `CLOUD0_GCP_PROJECTS`, `CLOUD0_BIGQUERY_PROJECT`, `CLOUD0_BILLING_EXPORT_TABLE`, `CLOUD0_ZER0_ISSUER`, `CLOUD0_ZER0_TENANT`, `CLOUD0_PUBLIC_URL`, `CLOUD0_ZER0_CLIENT_ID` (from the environment only, never `.env`), and, if set, `CLOUD0_BILLING_ACCOUNT_ID`, `CLOUD0_OPENROUTER_API_KEY`, `CLOUD0_IAC_REPO`, `CLOUD0_GITHUB_APP_ID`, `CLOUD0_GITHUB_APP_INSTALLATION_ID`, `CLOUD0_JOBS_AUDIENCE` and `CLOUD0_JOBS_INVOKERS`. The real secrets go to Secret Manager instead (next paragraph). The service runs as the existing read-only `cloud0-reader` (section 10).
 
-**Zer0 sign-in on Cloud Run.** `CLOUD0_ZER0_ISSUER`, `CLOUD0_ZER0_TENANT`, `CLOUD0_ZER0_CLIENT_ID`, `CLOUD0_ZER0_CLIENT_SECRET` and `CLOUD0_PUBLIC_URL` are required repository secrets: the deploy refuses to run without them, and cloud0 would refuse to start. `CLOUD0_PASSWORD`, `CLOUD0_REQUIRE_IDENTITY` and `CLOUD0_LEGACY_LOGIN` are no longer read; delete them from the repository (`gh secret delete CLOUD0_PASSWORD`, `gh variable delete CLOUD0_REQUIRE_IDENTITY`, `gh variable delete CLOUD0_LEGACY_LOGIN`).
+**Secrets.** The database URL, the Zer0 client secret and the MCP token never pass through GitHub. They live in Secret Manager in the deploy project (`ai-agent-boilerplate0`), readable only by `cloud0-reader`, and Cloud Run reads them itself when an instance or the `cloud0-migrate` job starts (`--set-secrets …:latest`); their values never reach the workflow runner or its logs.
+
+| Secret Manager secret | Env var in the container | Required | Written by |
+|---|---|---|---|
+| `cloud0-database-url` | `CLOUD0_DATABASE_URL` (service and `cloud0-migrate` job) | yes | provision.sh when it creates the database user (a copy goes to the gitignored `.env.cloudrun`) |
+| `cloud0-zer0-client-secret` | `CLOUD0_ZER0_CLIENT_SECRET` | yes | provision.sh from the environment only (never `.env`) |
+| `cloud0-mcp-token` | `CLOUD0_MCP_TOKEN` | no (no enabled version = `/mcp` disabled) | provision.sh from the environment or `.env` |
+| `cloud0-github-app-key` | file `/secrets/github/key.pem` (`CLOUD0_GITHUB_APP_KEY_FILE`) | no | `provision.sh --github-app-key` |
+| `cloud0-labels-key` | file `/secrets/labels/key.json` (`CLOUD0_LABELS_CREDENTIALS`) | no | `provision.sh --labels-key` |
+
+The deploy refuses to run if either required secret has no enabled version. To rotate, add a version and redeploy (re-run the workflow, or push); the new revision and migrate job read `:latest`, and running instances keep the old value until replaced:
+
+```sh
+printf '%s' '<new value>' | gcloud secrets versions add cloud0-zer0-client-secret --data-file=- --project ai-agent-boilerplate0   # signs everyone out
+# after `gcloud sql users set-password cloud0_app …`, the same for cloud0-database-url; for cloud0-mcp-token, update Zer0's copy too
+```
+
+Disable the old version once the new revision serves (`gcloud secrets versions disable <n> --secret <name>`). The GitHub repository secrets `CLOUD0_DATABASE_URL`, `CLOUD0_ZER0_CLIENT_SECRET` and `CLOUD0_MCP_TOKEN` are no longer read; delete them (`gh secret delete …`).
+
+**Zer0 sign-in on Cloud Run.** `CLOUD0_ZER0_ISSUER`, `CLOUD0_ZER0_TENANT`, `CLOUD0_ZER0_CLIENT_ID` and `CLOUD0_PUBLIC_URL` are required repository secrets, and `cloud0-zer0-client-secret` a required Secret Manager secret: the deploy refuses to run without them, and cloud0 would refuse to start. `CLOUD0_PASSWORD`, `CLOUD0_REQUIRE_IDENTITY` and `CLOUD0_LEGACY_LOGIN` are no longer read; delete them from the repository (`gh secret delete CLOUD0_PASSWORD`, `gh variable delete CLOUD0_REQUIRE_IDENTITY`, `gh variable delete CLOUD0_LEGACY_LOGIN`).
 
 **Opening it.** The service URL is public, and Zer0 sign-in guards every page and API call. Open `https://cloud0.smalltech.in` and **Sign in with Google**. Nothing the deploy holds opens the API, so its health check probes the public `GET /api/v1/session` (it must report `"sign_in":{"zer0":true}`) and fails, rolling back, if an anonymous `/api/v1/health` gets anything but cloud0's own `401`.
 

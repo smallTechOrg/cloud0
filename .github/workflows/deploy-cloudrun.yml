@@ -7,15 +7,18 @@
 # github-actions-deployer. The service runs as
 # cloud0-reader.
 # The repo is public, so every identifier comes from repository secrets: GCP_PROJECT_ID, GCP_PROJECT_NUMBER,
-# CLOUD0_GCP_PROJECTS, CLOUD0_BIGQUERY_PROJECT, CLOUD0_BILLING_EXPORT_TABLE, CLOUD0_DATABASE_URL,
-# CLOUD0_PUBLIC_URL, CLOUD0_ZER0_ISSUER, CLOUD0_ZER0_TENANT, CLOUD0_ZER0_CLIENT_ID and CLOUD0_ZER0_CLIENT_SECRET
+# CLOUD0_GCP_PROJECTS, CLOUD0_BIGQUERY_PROJECT, CLOUD0_BILLING_EXPORT_TABLE,
+# CLOUD0_PUBLIC_URL, CLOUD0_ZER0_ISSUER, CLOUD0_ZER0_TENANT and CLOUD0_ZER0_CLIENT_ID
 # ("Sign in with Google" through Zer0 is the only sign-in; cloud0 refuses to start without them; README -> Sign in
 # with Zer0),
 # and optionally CLOUD0_BILLING_ACCOUNT_ID, CLOUD0_OPENROUTER_API_KEY, CLOUD0_IAC_REPO, CLOUD0_GITHUB_APP_ID,
 # CLOUD0_GITHUB_APP_INSTALLATION_ID (alert changes become pull requests on that infra repo; the App's private key is the
-# Secret Manager secret cloud0-github-app-key), CLOUD0_JOBS_AUDIENCE and CLOUD0_JOBS_INVOKERS (scheduled jobs),
-# CLOUD0_MCP_TOKEN (bearer token(s) for the read-only MCP endpoint /mcp used by Zer0; unset = disabled; every
-# tool call must also carry a valid X-Zer0-Identity).
+# Secret Manager secret cloud0-github-app-key), CLOUD0_JOBS_AUDIENCE and CLOUD0_JOBS_INVOKERS (scheduled jobs).
+# Real secrets never pass through GitHub: Cloud Run reads them from Secret Manager (project GCP_PROJECT_ID) as
+# cloud0-reader at start-up. Required: cloud0-database-url (CLOUD0_DATABASE_URL) and cloud0-zer0-client-secret
+# (CLOUD0_ZER0_CLIENT_SECRET); optional: cloud0-mcp-token (CLOUD0_MCP_TOKEN, bearer token(s) for the read-only MCP
+# endpoint /mcp used by Zer0; no enabled version = disabled; every tool call must also carry a valid X-Zer0-Identity).
+# Rotate with `gcloud secrets versions add <name> --data-file=-`; the next deploy picks up :latest (README -> Secrets).
 # Optional repository *variables* CLOUD0_IAC_BRANCH, CLOUD0_IAC_DIR and CLOUD0_IAC_AUTOMERGE override their defaults.
 # The Cost table layout is not secret and comes from optional repository *variables* CLOUD0_COST_COLUMNS and
 # CLOUD0_VENDOR_COLUMNS (unset = columns follow the billing data; see .env.example for the syntax).
@@ -75,17 +78,16 @@ jobs:
           CLOUD0_GCP_PROJECTS: ${{ secrets.CLOUD0_GCP_PROJECTS }}
           CLOUD0_BIGQUERY_PROJECT: ${{ secrets.CLOUD0_BIGQUERY_PROJECT }}
           CLOUD0_BILLING_EXPORT_TABLE: ${{ secrets.CLOUD0_BILLING_EXPORT_TABLE }}
-          CLOUD0_DATABASE_URL: ${{ secrets.CLOUD0_DATABASE_URL }}
           CLOUD0_ZER0_ISSUER: ${{ secrets.CLOUD0_ZER0_ISSUER }}
           CLOUD0_ZER0_TENANT: ${{ secrets.CLOUD0_ZER0_TENANT }}
           CLOUD0_ZER0_CLIENT_ID: ${{ secrets.CLOUD0_ZER0_CLIENT_ID }}
-          CLOUD0_ZER0_CLIENT_SECRET: ${{ secrets.CLOUD0_ZER0_CLIENT_SECRET }}
           CLOUD0_PUBLIC_URL: ${{ secrets.CLOUD0_PUBLIC_URL }}
         run: |
           missing=""
-          # Zer0 sign-in is the only way in: cloud0 refuses to start without the four Zer0 secrets and the public URL.
-          for k in GCP_PROJECT_ID GCP_PROJECT_NUMBER CLOUD0_GCP_PROJECTS CLOUD0_BIGQUERY_PROJECT CLOUD0_BILLING_EXPORT_TABLE CLOUD0_DATABASE_URL \
-                   CLOUD0_ZER0_ISSUER CLOUD0_ZER0_TENANT CLOUD0_ZER0_CLIENT_ID CLOUD0_ZER0_CLIENT_SECRET CLOUD0_PUBLIC_URL; do
+          # Zer0 sign-in is the only way in: cloud0 refuses to start without the Zer0 settings and the public URL.
+          # The database URL and the Zer0 client secret live in Secret Manager (checked in "Runtime config").
+          for k in GCP_PROJECT_ID GCP_PROJECT_NUMBER CLOUD0_GCP_PROJECTS CLOUD0_BIGQUERY_PROJECT CLOUD0_BILLING_EXPORT_TABLE \
+                   CLOUD0_ZER0_ISSUER CLOUD0_ZER0_TENANT CLOUD0_ZER0_CLIENT_ID CLOUD0_PUBLIC_URL; do
             [ -n "${!k}" ] || missing="$missing $k"
           done
           if [ -n "$missing" ]; then
@@ -135,7 +137,6 @@ jobs:
           CLOUD0_BILLING_EXPORT_TABLE: ${{ secrets.CLOUD0_BILLING_EXPORT_TABLE }}
           CLOUD0_BILLING_ACCOUNT_ID: ${{ secrets.CLOUD0_BILLING_ACCOUNT_ID }}
           CLOUD0_OPENROUTER_API_KEY: ${{ secrets.CLOUD0_OPENROUTER_API_KEY }}
-          CLOUD0_DATABASE_URL: ${{ secrets.CLOUD0_DATABASE_URL }}
           CLOUD0_COST_COLUMNS: ${{ vars.CLOUD0_COST_COLUMNS }}
           CLOUD0_VENDOR_COLUMNS: ${{ vars.CLOUD0_VENDOR_COLUMNS }}
           CLOUD0_IAC_REPO: ${{ secrets.CLOUD0_IAC_REPO }}
@@ -146,18 +147,39 @@ jobs:
           CLOUD0_IAC_AUTOMERGE: ${{ vars.CLOUD0_IAC_AUTOMERGE }}
           CLOUD0_JOBS_AUDIENCE: ${{ secrets.CLOUD0_JOBS_AUDIENCE }}
           CLOUD0_JOBS_INVOKERS: ${{ secrets.CLOUD0_JOBS_INVOKERS }}
-          CLOUD0_MCP_TOKEN: ${{ secrets.CLOUD0_MCP_TOKEN }}
           CLOUD0_PUBLIC_URL: ${{ secrets.CLOUD0_PUBLIC_URL }}
           CLOUD0_ZER0_ISSUER: ${{ secrets.CLOUD0_ZER0_ISSUER }}
           CLOUD0_ZER0_TENANT: ${{ secrets.CLOUD0_ZER0_TENANT }}
           CLOUD0_ZER0_CLIENT_ID: ${{ secrets.CLOUD0_ZER0_CLIENT_ID }}
-          CLOUD0_ZER0_CLIENT_SECRET: ${{ secrets.CLOUD0_ZER0_CLIENT_SECRET }}
         run: |
           set -euo pipefail
+          has_version() { [ -n "$(gcloud secrets versions list "$1" --filter=state=ENABLED --limit=1 --format='value(name)' 2>/dev/null || true)" ]; }
+
+          # Secrets reach cloud0 only as Secret Manager references (--set-secrets); their values never enter this
+          # runner. Cloud Run resolves :latest as cloud0-reader when an instance or the migrate job starts.
+          RUNTIME_SECRETS=""
+          missing=""
+          for pair in CLOUD0_DATABASE_URL=cloud0-database-url CLOUD0_ZER0_CLIENT_SECRET=cloud0-zer0-client-secret; do
+            if has_version "${pair#*=}"; then
+              RUNTIME_SECRETS="${RUNTIME_SECRETS:+$RUNTIME_SECRETS,}${pair}:latest"
+            else
+              missing="$missing ${pair#*=}"
+            fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing Secret Manager secrets (or no enabled version):$missing. README -> Secrets."
+            exit 1
+          fi
+          if has_version cloud0-mcp-token; then
+            RUNTIME_SECRETS="${RUNTIME_SECRETS},CLOUD0_MCP_TOKEN=cloud0-mcp-token:latest"
+          else
+            echo "::notice::No cloud0-mcp-token secret: the MCP endpoint /mcp stays disabled."
+          fi
+          echo "RUNTIME_SECRETS=${RUNTIME_SECRETS}" >> "$GITHUB_ENV"
+
           # cloud0 never writes alerting config to GCP: Apply opens a pull request on the infra repo through a GitHub
           # App. Its private key is mounted only when the cloud0-github-app-key secret has an enabled version.
-          GITHUB_APP_KEY_VERSION="$(gcloud secrets versions list cloud0-github-app-key --filter=state=ENABLED --limit=1 --format='value(name)' 2>/dev/null || true)"
-          if [ -n "$GITHUB_APP_KEY_VERSION" ]; then
+          if has_version cloud0-github-app-key; then
             echo "GITHUB_APP_SECRET=/secrets/github/key.pem=cloud0-github-app-key:latest" >> "$GITHUB_ENV"
             export CLOUD0_GITHUB_APP_KEY_FILE=/secrets/github/key.pem
           else
@@ -166,8 +188,7 @@ jobs:
 
           # Writing GCP labels from the Attribution tab needs the labels-writer key (a third, separate account);
           # without it the tab still assigns products through cloud0 rules and shows gcloud/Terraform for labels.
-          LABELS_KEY_VERSION="$(gcloud secrets versions list cloud0-labels-key --filter=state=ENABLED --limit=1 --format='value(name)' 2>/dev/null || true)"
-          if [ -n "$LABELS_KEY_VERSION" ]; then
+          if has_version cloud0-labels-key; then
             echo "LABELS_SECRET=/secrets/labels/key.json=cloud0-labels-key:latest" >> "$GITHUB_ENV"
             export CLOUD0_LABELS_CREDENTIALS=/secrets/labels/key.json
           else
@@ -175,16 +196,16 @@ jobs:
           fi
 
           # YAML env file (not --set-env-vars): CLOUD0_GCP_PROJECTS holds commas. It replaces every variable each
-          # deploy and is shared by the migrate job and the service. RUNNER_TEMP is wiped when the job ends.
+          # deploy and is shared by the migrate job and the service. It holds no secrets (see RUNTIME_SECRETS).
           ENV_FILE="${RUNNER_TEMP}/cloud0-env.yaml"
           echo "ENV_FILE=${ENV_FILE}" >> "$GITHUB_ENV"
           python3 - "$ENV_FILE" <<'PY'
           import json, os, sys
-          env = {k: os.environ[k] for k in ["CLOUD0_GCP_PROJECTS", "CLOUD0_BIGQUERY_PROJECT", "CLOUD0_BILLING_EXPORT_TABLE", "CLOUD0_DATABASE_URL"]}
-          env.update({k: os.environ[k] for k in ["CLOUD0_ZER0_ISSUER", "CLOUD0_ZER0_TENANT", "CLOUD0_ZER0_CLIENT_ID", "CLOUD0_ZER0_CLIENT_SECRET"]})
+          env = {k: os.environ[k] for k in ["CLOUD0_GCP_PROJECTS", "CLOUD0_BIGQUERY_PROJECT", "CLOUD0_BILLING_EXPORT_TABLE"]}
+          env.update({k: os.environ[k] for k in ["CLOUD0_ZER0_ISSUER", "CLOUD0_ZER0_TENANT", "CLOUD0_ZER0_CLIENT_ID"]})
           env.update({k: os.environ[k] for k in ["CLOUD0_BILLING_ACCOUNT_ID", "CLOUD0_OPENROUTER_API_KEY", "CLOUD0_LABELS_CREDENTIALS", "CLOUD0_COST_COLUMNS", "CLOUD0_VENDOR_COLUMNS",
                                                  "CLOUD0_IAC_REPO", "CLOUD0_GITHUB_APP_ID", "CLOUD0_GITHUB_APP_INSTALLATION_ID", "CLOUD0_GITHUB_APP_KEY_FILE",
-                                                 "CLOUD0_IAC_BRANCH", "CLOUD0_IAC_DIR", "CLOUD0_IAC_AUTOMERGE", "CLOUD0_JOBS_AUDIENCE", "CLOUD0_JOBS_INVOKERS", "CLOUD0_MCP_TOKEN", "CLOUD0_PUBLIC_URL"] if os.environ.get(k)})
+                                                 "CLOUD0_IAC_BRANCH", "CLOUD0_IAC_DIR", "CLOUD0_IAC_AUTOMERGE", "CLOUD0_JOBS_AUDIENCE", "CLOUD0_JOBS_INVOKERS", "CLOUD0_PUBLIC_URL"] if os.environ.get(k)})
           env.update(CLOUD0_LOG_LEVEL="info")
           open(sys.argv[1], "w").write("".join(f"{k}: {json.dumps(v)}\n" for k, v in env.items()))
           PY
@@ -194,11 +215,13 @@ jobs:
           IMAGE: ${{ steps.image.outputs.ref }}
         run: |
           set -euo pipefail
+          # The job reads the database URL from Secret Manager itself (as cloud0-reader) when it runs; it needs no
+          # other secret. --set-secrets replaces whatever secrets an earlier deploy gave the job.
           gcloud run jobs deploy cloud0-migrate --region "$REGION" --image "$IMAGE" --args migrate,up \
             --service-account "cloud0-reader@${PROJECT}.iam.gserviceaccount.com" \
             --network default --subnet default --vpc-egress private-ranges-only \
             --cpu 1 --memory 512Mi --max-retries 0 --task-timeout 300 \
-            --env-vars-file "$ENV_FILE" --quiet
+            --env-vars-file "$ENV_FILE" --set-secrets "CLOUD0_DATABASE_URL=cloud0-database-url:latest" --quiet
           gcloud run jobs execute cloud0-migrate --region "$REGION" --wait
 
       - name: Deploy
@@ -207,16 +230,12 @@ jobs:
           IMAGE: ${{ steps.image.outputs.ref }}
         run: |
           set -euo pipefail
-          SECRET_FLAGS=()
-          SECRETS="${GITHUB_APP_SECRET:-}"
-          if [ -n "${LABELS_SECRET:-}" ]; then SECRETS="${SECRETS:+$SECRETS,}${LABELS_SECRET}"; fi
-          if [ -n "$SECRETS" ]; then SECRET_FLAGS=(--update-secrets="$SECRETS"); fi
-          # The retired alerts-writer key: drop its mount if an earlier revision still has it (--remove-secrets is
-          # applied before --update-secrets; the key is the same mount path the old --update-secrets used).
-          if gcloud run services describe "$SERVICE" --region "$REGION" --format=json 2>/dev/null \
-               | jq -e '[.spec.template.spec.containers[]?.volumeMounts[]?.mountPath] | index("/secrets/alerts")' >/dev/null 2>&1; then
-            SECRET_FLAGS+=(--remove-secrets=/secrets/alerts/key.json)
-          fi
+          # --set-secrets replaces every secret of the previous revision (env vars and mounted files), so the list
+          # below is the whole set: a retired secret (e.g. the old alerts-writer key) simply drops out.
+          SECRETS="$RUNTIME_SECRETS"
+          if [ -n "${GITHUB_APP_SECRET:-}" ]; then SECRETS="${SECRETS},${GITHUB_APP_SECRET}"; fi
+          if [ -n "${LABELS_SECRET:-}" ]; then SECRETS="${SECRETS},${LABELS_SECRET}"; fi
+          SECRET_FLAGS=(--set-secrets="$SECRETS")
 
           # Revisions are named after the commit; a re-run of the same commit (e.g. a drill) must not collide.
           SUFFIX="sha-${GITHUB_SHA::7}"
