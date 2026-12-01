@@ -1,4 +1,4 @@
-// Password access (spec/api.md → Password access): where /login sends you
+// Sign-in (spec/api.md → Access): where /login sends you
 // back to, and how a page gets to /login when the API says "unauthorized".
 
 const LOGIN_PATH = '/login';
@@ -48,7 +48,7 @@ export const ZER0_START_PATH = '/auth/zer0/login';
 /** Ends cloud0's own session (POST); Zer0's session is untouched. */
 export const LOGOUT_PATH = '/auth/logout';
 
-/** The "Sign in with Google" link, returning to the same place as the password form would. */
+/** The "Sign in with Google" link, returning to the page that sent you to /login. */
 export function zer0SignInUrl(next: string | null, loginHash: string): string {
   return `${ZER0_START_PATH}?next=${encodeURIComponent(afterLogin(next, loginHash))}`;
 }

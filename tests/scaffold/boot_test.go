@@ -8,14 +8,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,6 +50,9 @@ func childEnv(dbPath string, port int) []string {
 		case "CLOUD0_PORT", "CLOUD0_DB_PATH", "CLOUD0_DATABASE_URL", "CLOUD0_BIND", "PORT":
 			continue
 		}
+		if slices.Contains(testenv.Zer0EnvNames, k) {
+			continue
+		}
 		env = append(env, kv)
 	}
 	for k, v := range requiredPlaceholders {
@@ -62,7 +66,7 @@ func childEnv(dbPath string, port int) []string {
 		"CLOUD0_BIND=127.0.0.1",
 		"GO111MODULE=on", "GOTOOLCHAIN=local",
 	)
-	return env
+	return append(env, testenv.Zer0ServeEnv(port)...)
 }
 
 func runCmd(t *testing.T, dir string, env []string, name string, args ...string) string {
@@ -129,6 +133,21 @@ func TestBoot_BuildMigrateServeHealthUIAndLogs(t *testing.T) {
 		t.Fatalf("temp DB was not created at %s: %v", dbPath, err)
 	}
 
+	// 3a. serve refuses to start without the Zer0 settings (the only sign-in)
+	var noZer0 []string
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, "CLOUD0_ZER0_CLIENT_SECRET=") {
+			noZer0 = append(noZer0, kv)
+		}
+	}
+	refuse := exec.Command(bin, "serve")
+	refuse.Dir, refuse.Env = root, noZer0
+	out, err := refuse.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(string(out), "CLOUD0_ZER0_CLIENT_SECRET") {
+		t.Fatalf("serve without CLOUD0_ZER0_CLIENT_SECRET: %v\n%s", err, out)
+	}
+
 	// 3. serve on the free port
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -154,7 +173,7 @@ func TestBoot_BuildMigrateServeHealthUIAndLogs(t *testing.T) {
 	})
 
 	base := fmt.Sprintf("http://127.0.0.1:%d", port)
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := testenv.SignedInClient(5 * time.Second) // API calls carry a Zer0 session
 	var health map[string]any
 	deadline := time.Now().Add(20 * time.Second)
 	for {

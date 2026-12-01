@@ -9,14 +9,19 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smallTechOrg/cloud0/internal/billing"
 	"github.com/smallTechOrg/cloud0/internal/isoweek"
 	"github.com/smallTechOrg/cloud0/internal/store"
 	"github.com/smallTechOrg/cloud0/internal/testenv"
+	"github.com/smallTechOrg/cloud0/internal/zer0/zer0test"
 )
 
-func newMCPFixture(t *testing.T, tokens []string, password string) *fixture {
+// newMCPFixture runs cloud0 with a fake Zer0 to verify X-Zer0-Identity
+// (f.mcp sends a viewer identity); gated also turns Zer0 sign-in on, so the
+// rest of the API needs a session.
+func newMCPFixture(t *testing.T, tokens []string, gated bool) *fixture {
 	t.Helper()
 	ctx := context.Background()
 	st, err := store.Open(ctx, testenv.TempDB(t))
@@ -29,10 +34,16 @@ func newMCPFixture(t *testing.T, tokens []string, password string) *fixture {
 	}
 	cfg := testConfig(t)
 	cfg.MCPTokens = tokens
-	cfg.Password = password
 	now := phase1Now
+	is := zer0test.New(t)
+	is.Now = func() time.Time { return now }
+	cfg.Zer0Issuer, cfg.Zer0Tenant = is.URL(), zer0test.Tenant
+	if gated {
+		cfg.Zer0ClientID, cfg.Zer0ClientSecret, cfg.PublicURL = zer0test.ClientID, zer0test.ClientSecret, webPublicURL
+	}
 	f := newFixtureOn(t, st, cfg, &fakeSource{rows: phase1Rows}, &now)
-	if password != "" { // the refresh API would be behind the login gate; no data needed for auth tests
+	f.zer0 = is
+	if gated { // the refresh API is behind the sign-in gate; no data needed for auth tests
 		return f
 	}
 	f.refreshWeek(t, "2026-W41")
@@ -49,6 +60,9 @@ func (f *fixture) mcp(t *testing.T, token, method, body string) (*http.Response,
 	req.Header.Set("Content-Type", "application/json")
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if f.zer0 != nil {
+		req.Header.Set("X-Zer0-Identity", f.zer0.Identity("viewer"))
 	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -74,14 +88,14 @@ func rpc(id int, method, params string) string {
 }
 
 func TestMCP_Auth(t *testing.T) {
-	disabled := newMCPFixture(t, nil, "")
+	disabled := newMCPFixture(t, nil, false)
 	res, m := disabled.mcp(t, "anything", http.MethodPost, rpc(1, "ping", ""))
 	if res.StatusCode != 401 || m["error"] == nil || m["jsonrpc"] != "2.0" {
 		t.Fatalf("disabled: %d %v", res.StatusCode, m)
 	}
 
-	// Password set: /mcp bypasses the login gate but never the bearer check.
-	f := newMCPFixture(t, []string{"tok-a", "tok-b"}, "s3cret-password")
+	// Sign-in gate on: /mcp bypasses it but never the bearer check.
+	f := newMCPFixture(t, []string{"tok-a", "tok-b"}, true)
 	for _, tok := range []string{"", "wrong", "tok-"} {
 		res, m := f.mcp(t, tok, http.MethodPost, rpc(1, "ping", ""))
 		if res.StatusCode != 401 || m["error"] == nil {
@@ -93,17 +107,14 @@ func TestMCP_Auth(t *testing.T) {
 			t.Fatalf("token %q: %d", tok, res.StatusCode)
 		}
 	}
-	// The cloud0 password is not an MCP credential, and other routes stay gated.
-	if res, _ := f.mcp(t, "s3cret-password", http.MethodPost, rpc(1, "ping", "")); res.StatusCode != 401 {
-		t.Fatalf("password accepted as MCP token: %d", res.StatusCode)
-	}
+	// Other routes stay gated.
 	if res, _, _ := f.doJSON(t, http.MethodGet, "/api/v1/cost/table", ""); res.StatusCode != 401 {
 		t.Fatalf("api not gated: %d", res.StatusCode)
 	}
 }
 
 func TestMCP_Protocol(t *testing.T) {
-	f := newMCPFixture(t, []string{"tok"}, "")
+	f := newMCPFixture(t, []string{"tok"}, false)
 	if res, _ := f.mcp(t, "tok", http.MethodGet, ""); res.StatusCode != 405 {
 		t.Fatalf("GET: %d", res.StatusCode)
 	}
@@ -156,7 +167,7 @@ func (f *fixture) callTool(t *testing.T, name, args string) map[string]any {
 }
 
 func TestMCP_ToolsHappyPath(t *testing.T) {
-	f := newMCPFixture(t, []string{"tok"}, "")
+	f := newMCPFixture(t, []string{"tok"}, false)
 
 	r := f.callTool(t, "list_weeks", `{"from":"2026-W41","to":"2026-W43","audience":{"members":[]},"asker_slack_id":"U1"}`)
 	if r["isError"] == true {
@@ -211,7 +222,7 @@ func TestMCP_ToolsHappyPath(t *testing.T) {
 }
 
 func TestMCP_ToolErrors(t *testing.T) {
-	f := newMCPFixture(t, []string{"tok"}, "")
+	f := newMCPFixture(t, []string{"tok"}, false)
 	for name, c := range map[string]struct{ tool, args string }{
 		"missing week":    {"get_weekly_costs", `{}`},
 		"bad week":        {"get_weekly_costs", `{"week":"2026W42"}`},
@@ -268,8 +279,12 @@ func newMCPRichFixture(t *testing.T, publicURL string) *fixture {
 	cfg := testConfig(t)
 	cfg.MCPTokens, cfg.PublicURL = []string{"tok"}, publicURL
 	now := phase1Now
+	is := zer0test.New(t)
+	is.Now = func() time.Time { return now }
+	cfg.Zer0Issuer, cfg.Zer0Tenant = is.URL(), zer0test.Tenant
 	src := &fakeSource{rows: mcpRichRows()}
 	f := newFixtureOn(t, st, cfg, src, &now)
+	f.zer0 = is
 	f.deps.Attribution = bdDeps()
 	f.srv.Close()
 	f.srv = httptest.NewServer(NewHandler(f.deps))
@@ -638,7 +653,7 @@ func TestMCP_RicherReadErrors(t *testing.T) {
 	}
 
 	// Attribution not wired: product / environment are a tool error, not a 500 or a crash; the rest still work.
-	bare := newMCPFixture(t, []string{"tok"}, "")
+	bare := newMCPFixture(t, []string{"tok"}, false)
 	if msg := bare.errTool(t, "get_cost_breakdown", `{"week":"2026-W42","by":"product"}`); !strings.Contains(msg, "Attribution is not configured") {
 		t.Fatalf("no attribution: %s", msg)
 	}

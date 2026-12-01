@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -192,6 +193,11 @@ func migrateStatus() int {
 func serve() int {
 	cfg, ok := loadConfig()
 	if !ok {
+		return exitConfig
+	}
+	// "Sign in with Google" through Zer0 is the only way in: no Zer0, no serving.
+	if missing := cfg.Zer0Missing(); len(missing) > 0 {
+		fmt.Fprintf(os.Stderr, "cloud0: configuration is invalid:\nconfig: Zer0 sign-in is required; set %s (see .env.example)\n", strings.Join(missing, ", "))
 		return exitConfig
 	}
 	logger := logging.New(cfg.LogLevel)

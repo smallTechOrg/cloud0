@@ -19,6 +19,7 @@ import (
 	"github.com/smallTechOrg/cloud0/internal/refresh"
 	"github.com/smallTechOrg/cloud0/internal/store"
 	"github.com/smallTechOrg/cloud0/internal/testenv"
+	"github.com/smallTechOrg/cloud0/internal/zer0"
 )
 
 const jobsRefreshAud = "https://cloud0.example/api/jobs/refresh"
@@ -72,8 +73,8 @@ func (e *jobRefreshEnv) token(aud string) string {
 
 func (e *jobRefreshEnv) do(method, path, token, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
-	if token == "basic" {
-		req.SetBasicAuth("", "placeholder-password")
+	if token == "session" {
+		req.AddCookie(sessionCookieAt(jobsNow, zer0.RoleAdmin))
 	} else if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -121,7 +122,7 @@ func TestJobRefresh_AuthAndBody(t *testing.T) {
 		t.Fatalf("not configured: %d %s", rec.Code, rec.Body)
 	}
 	env := newJobRefreshEnv(t, jobsConfig(t, jobsRefreshAud, jobsInvoker))
-	for name, tok := range map[string]string{"missing": "", "wrong audience": env.token("https://evil.example"), "password": "placeholder-password"} {
+	for name, tok := range map[string]string{"missing": "", "wrong audience": env.token("https://evil.example"), "other secret": "placeholder-password"} {
 		if rec := env.do(http.MethodPost, "/api/jobs/refresh", tok, ""); rec.Code != http.StatusUnauthorized {
 			t.Errorf("%s: %d %s", name, rec.Code, rec.Body)
 		}
@@ -147,7 +148,7 @@ func TestJobRefresh_BusyIs409(t *testing.T) {
 	go func() {
 		defer close(done)
 		// a dashboard refresh holding the lock
-		if rec := env.do(http.MethodPost, "/api/v1/refresh", "basic", `{"mode":"week","week":"2026-W49"}`); rec.Code != http.StatusOK {
+		if rec := env.do(http.MethodPost, "/api/v1/refresh", "session", `{"mode":"week","week":"2026-W49"}`); rec.Code != http.StatusOK {
 			t.Errorf("dashboard refresh: %d %s", rec.Code, rec.Body)
 		}
 	}()

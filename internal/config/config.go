@@ -55,8 +55,7 @@ const (
 	EnvZer0ClientID     = "CLOUD0_ZER0_CLIENT_ID"
 	EnvZer0ClientSecret = "CLOUD0_ZER0_CLIENT_SECRET"
 	EnvZer0Tenant       = "CLOUD0_ZER0_TENANT"
-	EnvRequireIdentity  = "CLOUD0_REQUIRE_IDENTITY"
-	EnvLegacyLogin      = "CLOUD0_LEGACY_LOGIN"
+	EnvPublicURL        = "CLOUD0_PUBLIC_URL"
 )
 
 // tenantPattern is a Zer0 tenant slug.
@@ -115,12 +114,6 @@ type Config struct {
 	OpenRouterAPIKey string
 	LLMModel         string
 
-	// Password (CLOUD0_PASSWORD), when set, puts every page and API call
-	// behind it: browsers sign in on /login, scripts may use HTTP Basic auth
-	// with no username. Unset = no login, for local use. A secret: never
-	// printed; Redacted() reports only set/unset.
-	Password string
-
 	// IaC write path (spec/api.md → Alerts additions → Writes go through the
 	// infra repo). IaCRepo is "owner/repo"; IaCBranch the base branch the
 	// infra CI applies from; IaCDir the path template of a project's Terraform
@@ -150,23 +143,15 @@ type Config struct {
 	// dashboard with it; empty = results carry no `url`.
 	PublicURL string
 
-	// Zer0 identity (spec/architecture.md → Zer0 identity). Zer0Issuer and
-	// Zer0Tenant turn on verification of X-Zer0-Identity on /mcp; with
-	// Zer0ClientID and Zer0ClientSecret too, "Sign in with Google" through
-	// Zer0 replaces the password on the web. Zer0ClientSecret is a secret:
-	// never printed; Redacted() reports only set/unset.
+	// Zer0 identity (spec/architecture.md → Zer0 identity), required to
+	// serve (Zer0Missing): "Sign in with Google" through Zer0 is the only way
+	// into the web UI, and every MCP tool call must carry an X-Zer0-Identity
+	// that verifies against Zer0Issuer for Zer0Tenant. Zer0ClientSecret is a
+	// secret: never printed; Redacted() reports only set/unset.
 	Zer0Issuer       string
 	Zer0ClientID     string
 	Zer0ClientSecret string
 	Zer0Tenant       string
-	// RequireIdentity (CLOUD0_REQUIRE_IDENTITY) refuses MCP tool calls
-	// without a valid X-Zer0-Identity header; false (default) lets them run
-	// as before, logged as "no identity".
-	RequireIdentity bool
-	// LegacyLogin (CLOUD0_LEGACY_LOGIN) keeps CLOUD0_PASSWORD working as a
-	// break-glass sign-in while Zer0 sign-in is on. Without Zer0 sign-in the
-	// password works as before whatever this says.
-	LegacyLogin bool
 
 	// Test-only knobs, read here so every variable has one home.
 	SmokeWeek isoweek.Week
@@ -287,7 +272,6 @@ func Load(getenv func(string) string) (Config, error) {
 	cfg.VendorColumns = get("CLOUD0_VENDOR_COLUMNS")
 
 	cfg.OpenRouterAPIKey = get("CLOUD0_OPENROUTER_API_KEY")
-	cfg.Password = get("CLOUD0_PASSWORD")
 	cfg.LLMModel = get("CLOUD0_LLM_MODEL")
 	if cfg.LLMModel == "" {
 		cfg.LLMModel = DefaultLLMModel
@@ -296,7 +280,7 @@ func Load(getenv func(string) string) (Config, error) {
 	errs = append(errs, loadIaC(get, &cfg)...)
 
 	cfg.MCPTokens = splitList(get("CLOUD0_MCP_TOKEN"))
-	cfg.PublicURL = strings.TrimRight(get("CLOUD0_PUBLIC_URL"), "/")
+	cfg.PublicURL = strings.TrimRight(get(EnvPublicURL), "/")
 	if cfg.PublicURL != "" {
 		u, perr := url.Parse(cfg.PublicURL)
 		if perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
@@ -343,10 +327,6 @@ func (c Config) Redacted() map[string]any {
 	if c.OpenRouterAPIKey != "" {
 		orKey = "set"
 	}
-	password := "unset"
-	if c.Password != "" {
-		password = "set"
-	}
 	databaseURL := "unset"
 	if c.DatabaseURL != "" {
 		databaseURL = "set"
@@ -365,8 +345,6 @@ func (c Config) Redacted() map[string]any {
 		"zer0_client_id":        c.Zer0ClientID,
 		"zer0_client_secret":    zer0Secret,
 		"zer0_sign_in":          c.Zer0WebConfigured(),
-		"require_identity":      c.RequireIdentity,
-		"legacy_login":          c.LegacyLogin,
 		"iac_repo":              c.IaCRepo,
 		"iac_branch":            c.IaCBranch,
 		"iac_dir":               c.IaCDir,
@@ -378,7 +356,6 @@ func (c Config) Redacted() map[string]any {
 		"mcp_enabled":           len(c.MCPTokens) > 0,
 		"public_url":            c.PublicURL,
 		"openrouter_api_key":    orKey,
-		"password":              password,
 		"llm_model":             c.LLMModel,
 		"credentials":           creds,
 		"projects":              c.Projects,
@@ -494,7 +471,8 @@ func (c Config) IaCProjectDir(project string) string {
 // JobsConfigured reports whether /api/v1/jobs/* can authenticate callers.
 func (c Config) JobsConfigured() bool { return len(c.JobsAudiences) > 0 && len(c.JobsInvokers) > 0 }
 
-// loadZer0 reads and cross-checks the Zer0 variables. All unset = Zer0 off.
+// loadZer0 reads and cross-checks the Zer0 variables. Load accepts them all
+// unset (migrate needs none of them); serve refuses to start then (Zer0Missing).
 func loadZer0(get func(string) string, cfg *Config) []error {
 	var errs []error
 	cfg.Zer0Issuer = strings.TrimRight(get(EnvZer0Issuer), "/")
@@ -527,30 +505,7 @@ func loadZer0(get func(string) string, cfg *Config) []error {
 			errs = append(errs, &ValidationError{"CLOUD0_PUBLIC_URL", "is required with Zer0 sign-in: the redirect URI is CLOUD0_PUBLIC_URL/auth/zer0/callback"})
 		}
 	}
-	var err error
-	if cfg.RequireIdentity, err = loadBool(get, EnvRequireIdentity); err != nil {
-		errs = append(errs, err)
-	} else if cfg.RequireIdentity && cfg.Zer0Issuer == "" {
-		errs = append(errs, &ValidationError{EnvRequireIdentity, "needs " + EnvZer0Issuer + " and " + EnvZer0Tenant + " to verify identities"})
-	}
-	if cfg.LegacyLogin, err = loadBool(get, EnvLegacyLogin); err != nil {
-		errs = append(errs, err)
-	} else if cfg.LegacyLogin && cfg.Password == "" {
-		errs = append(errs, &ValidationError{EnvLegacyLogin, "needs CLOUD0_PASSWORD (the break-glass password)"})
-	}
 	return errs
-}
-
-func loadBool(get func(string) string, name string) (bool, error) {
-	raw := get(name)
-	if raw == "" {
-		return false, nil
-	}
-	b, err := strconv.ParseBool(raw)
-	if err != nil {
-		return false, &ValidationError{name, fmt.Sprintf("must be true or false, got %q", raw)}
-	}
-	return b, nil
 }
 
 // Zer0IdentityConfigured reports whether X-Zer0-Identity can be verified.
@@ -561,10 +516,19 @@ func (c Config) Zer0WebConfigured() bool {
 	return c.Zer0IdentityConfigured() && c.Zer0ClientID != "" && c.Zer0ClientSecret != ""
 }
 
-// PasswordLogin reports whether CLOUD0_PASSWORD signs people in: always when
-// it is set and Zer0 sign-in is off, else only with CLOUD0_LEGACY_LOGIN=true.
-func (c Config) PasswordLogin() bool {
-	return c.Password != "" && (!c.Zer0WebConfigured() || c.LegacyLogin)
+// Zer0Missing names the Zer0 variables serve needs and does not have: Zer0
+// sign-in is the only way in, so cloud0 refuses to serve without them.
+func (c Config) Zer0Missing() []string {
+	var missing []string
+	for _, v := range []struct{ name, val string }{
+		{EnvZer0Issuer, c.Zer0Issuer}, {EnvZer0Tenant, c.Zer0Tenant}, {EnvZer0ClientID, c.Zer0ClientID},
+		{EnvZer0ClientSecret, c.Zer0ClientSecret}, {EnvPublicURL, c.PublicURL},
+	} {
+		if v.val == "" {
+			missing = append(missing, v.name)
+		}
+	}
+	return missing
 }
 
 // IsPostgresURL reports whether s is a Postgres connection URL (what

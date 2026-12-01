@@ -31,26 +31,6 @@
   font-size: 0.92rem;
 }
 
-.field {
-  display: grid;
-  gap: 0.35rem;
-  font-weight: 600;
-  font-size: 0.9rem;
-}
-
-.field input {
-  font: inherit;
-  font-weight: 400;
-  padding: 0.5rem 0.65rem;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--panel);
-}
-
-.field input[aria-invalid='true'] {
-  border-color: var(--err);
-}
-
 .error {
   margin: -0.4rem 0 0;
   color: var(--err);
@@ -66,17 +46,6 @@
   background: var(--accent);
   color: #fff;
   cursor: pointer;
-}
-
-.primary:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-
-.field input:focus-visible,
-.primary:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
 }
 
 .alt {
@@ -96,31 +65,7 @@ a.primary {
   text-decoration: none;
 }
 
-a.primary:focus-visible,
-.secondary:focus-visible {
+a.primary:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
-}
-
-.secondary {
-  font: inherit;
-  font-weight: 600;
-  padding: 0.5rem 0.9rem;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: var(--panel);
-  color: var(--text);
-  cursor: pointer;
-}
-
-.secondary:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-
-.divider {
-  margin: -0.2rem 0 -0.4rem;
-  font-size: 0.8rem;
-  color: var(--muted);
-  text-align: center;
 }

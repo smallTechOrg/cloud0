@@ -211,16 +211,20 @@ Body: `{"body": "text"}`. Non-empty → upsert, 200 as GET. Empty string (after 
 | any other non-`/api` path | `index.html` (landing), 200 |
 | `/api/v1/*` unmatched | 404 `not_found` envelope |
 
-## Access (2026-12-01): Zer0 sign-in, roles, the password
+## Access (2026-12-01): Zer0 sign-in and roles
 
-Two ways in, both optional. Neither configured (local use) = no gate, everyone is `admin`.
+One way in: **Zer0 sign-in** (Zer0 identity contract v1, section B), "Sign in with Google" through Zer0, then
+cloud0's **own** session. `cloud0 serve` refuses to start (exit 2) unless `CLOUD0_ZER0_ISSUER`, `CLOUD0_ZER0_CLIENT_ID`,
+`CLOUD0_ZER0_CLIENT_SECRET`, `CLOUD0_ZER0_TENANT` and `CLOUD0_PUBLIC_URL` are all set. There is no password, no HTTP
+Basic auth and no ungated mode (the shared `CLOUD0_PASSWORD` login, `POST /api/v1/login` and the `cloud0_session`
+cookie were removed). Code: `internal/httpapi/auth.go`, `auth_zer0.go`, `internal/zer0`. Service callers use their own
+paths: `/api/jobs/*` (Google OIDC) and `/mcp` (bearer token plus `X-Zer0-Identity`).
 
-- **Zer0 sign-in** (Zer0 identity contract v1, section B), on when `CLOUD0_ZER0_ISSUER`, `CLOUD0_ZER0_CLIENT_ID`,
-  `CLOUD0_ZER0_CLIENT_SECRET`, `CLOUD0_ZER0_TENANT` and `CLOUD0_PUBLIC_URL` are set. "Sign in with Google" through Zer0,
-  then cloud0's **own** session. Code: `internal/httpapi/auth.go`, `auth_zer0.go`, `internal/zer0`.
-- **The password** (below): alone when Zer0 sign-in is off; with Zer0 sign-in on, only when `CLOUD0_LEGACY_LOGIN=true`
-  (break-glass; sessions and Basic auth count as `admin`). Otherwise `/api/v1/login` is an unknown path and Basic auth
-  is ignored.
+- **Without a session:** a page request answers `303` to `/login?next=<path>`; an API request answers
+  `401 unauthorized` (envelope, hint: sign in with Google). No `WWW-Authenticate` header is sent, so the browser never
+  shows its own sign-in dialog.
+- **Public (no sign-in):** `GET /api/v1/session`, `/auth/zer0/login`, `/auth/zer0/callback`, `/auth/logout`, the landing page `/` (`/index.html`, `/index.txt` and the root-level `/__next.*.txt` payloads), `/login` (`/login.html`, `/login.txt`, `/login/*`), `/_next/*`, `/icon.svg`, `/favicon.ico`, `/robots.txt`, and `POST /api/v1/access-requests`. Paths that are not already clean (`/_next/../app`) are never public. Everything else, `/app` and every other `/api/v1` call included, is gated as above.
+- **Signed in:** `GET`/`HEAD /` with a valid session cookie answers `302` to `/app`. After sign-in, the browser goes to its same-origin `next` (where `/` means `/app`), else `/app`.
 
 ### Roles
 
@@ -261,13 +265,14 @@ then sign out and in again). Public paths (below) and `/api/jobs/*`, `/mcp` are 
 ### `GET /api/v1/session` (public)
 Which sign-in this server offers and who is signed in. `Cache-Control: no-store`. 200:
 ```json
-{"sign_in": {"zer0": true, "password": false}, "signed_in": true,
+{"sign_in": {"zer0": true}, "signed_in": true,
  "user": {"method": "zer0", "email": "ada@smalltech.in", "name": "Ada", "tenant": "smalltech", "role": "editor"}}
 ```
-`user` is `null` when not signed in; `method` is `zer0`, `password` or `none` (no gate: `signed_in: true`, role `admin`).
+`sign_in.zer0` is `true` on every server that is serving (the deploy health check relies on it). `user` is `null` and
+`signed_in` `false` when not signed in; `method` is always `zer0`.
 
 ### `POST /auth/logout`
-Clears `cloud0_user` and `cloud0_session` and answers `303 /`. Ends cloud0's session only; "sign out everywhere" is
+Clears `cloud0_user` and answers `303 /`. Ends cloud0's session only; "sign out everywhere" is
 Zer0's `/logout`. Other methods: 405.
 
 ### Access requests and Zer0 roles
@@ -275,21 +280,7 @@ The landing page's Request access form stays the way in for someone with no role
 requests tab (admin) only record the decision; access itself is granted by a Zer0 tenant owner/admin giving the
 person's Google account a cloud0 role in Zer0, after which they use Sign in with Google.
 
-## Password access (optional, `CLOUD0_PASSWORD`)
-
-Off when `CLOUD0_PASSWORD` is unset (local use): nothing below applies and `/api/v1/login` is an unknown path. When set (Cloud Run), every page and API call needs the password. There is no username.
-
-- **Browsers** sign in on `GET /login` (one password field). It posts to `POST /api/v1/login`, which sets the `cloud0_session` cookie (HttpOnly, SameSite=Lax, Secure over HTTPS, 30 days). The cookie is signed with a key derived from the password, so changing the password signs everyone out.
-- **Scripts** may instead send the password with HTTP Basic auth; the username is ignored (`curl -u :PASSWORD`).
-- **A wrong password** (sign-in or Basic auth) is answered after a 1 s delay, to slow guessing; the password itself should be long and random.
-- **Without either:** a page request answers `303` to `/login?next=<path>`; an API request answers `401 unauthorized` (envelope, hint names both ways in). No `WWW-Authenticate` header is sent, so the browser never shows its own sign-in dialog.
-- **Public (no sign-in):** `GET /api/v1/session`, `/auth/zer0/login`, `/auth/zer0/callback`, `/auth/logout`, the landing page `/` (`/index.html`, `/index.txt` and the root-level `/__next.*.txt` payloads), `/login` (`/login.html`, `/login.txt`, `/login/*`), `/_next/*`, `/icon.svg`, `/favicon.ico`, `/robots.txt`, and `POST /api/v1/access-requests`. Paths that are not already clean (`/_next/../app`) are never public. Everything else, `/app` and every other `/api/v1` call included, is gated as above.
-- **Signed in:** `GET`/`HEAD /` with a valid session cookie answers `302` to `/app`. After sign-in, `/login` sends the browser to its same-origin `next` (where `/` means `/app`), else `/app`.
-
-### `POST /api/v1/login`
-Body: `{"password": "text"}`. Match → 200 `{"ok": true}` plus the session cookie. Mismatch → 401 `invalid_password`. Malformed body → 400 `invalid_request`.
-
-Exception: `POST /mcp` (the read-only MCP endpoint, `spec/mcp.md`) is never behind the password; it requires its own bearer token.
+Exception: `POST /mcp` (the read-only MCP endpoint, `spec/mcp.md`) is never behind the sign-in gate; it requires its own bearer token, and every tool call a valid `X-Zer0-Identity`.
 
 ## Access requests (2026-12-01)
 
@@ -300,7 +291,7 @@ Body (≤ 16 KiB, unknown fields rejected): `{"name": "…", "email": "…", "co
 - **202** `{"ok": true}` — stored, or silently dropped (honeypot, or the same email already sent a request in the last 24 h). Nothing stored is echoed back. Logs `access_request.created` with the id only (never the email or message).
 - **400** `invalid_access_request` (field named in the message) or `invalid_request` (malformed JSON, unknown field); **413** `body_too_large`.
 - **429** `rate_limited` with `Retry-After`: more than 5 POSTs from one client IP in a rolling hour (in memory, per instance; the IP is the first `X-Forwarded-For` hop, else the peer address; every POST counts, honeypot and invalid ones included), or 200 requests stored in the last 24 h across all senders.
-- Stored: `ip_hash` = sha256(server-side salt derived from `CLOUD0_PASSWORD` + IP), never the raw IP; `user_agent` truncated to 256 characters.
+- Stored: `ip_hash` = sha256(server-side salt derived from `CLOUD0_ZER0_CLIENT_SECRET` + IP), never the raw IP; `user_agent` truncated to 256 characters.
 
 ### `GET /api/v1/access-requests` (signed in, admin)
 Query: `status` = `new|approved|declined|all` (default `all`), `limit` 1–200 (default 50), `before` = an id (cursor). Newest first. 200:
@@ -963,7 +954,7 @@ Query: `week`, `scope`, `format=csv|json` (default json). One row per group with
 ## Scheduled jobs (2026-12-01)
 
 ### `POST /api/jobs/spend-check`
-Scheduled job (Cloud Scheduler). **Not** under `/api/v1` and **not** behind `CLOUD0_PASSWORD`: the caller sends a Google-signed OIDC ID token, `Authorization: Bearer <token>`. The server verifies the RS256 signature against Google's JWKS (`https://www.googleapis.com/oauth2/v3/certs`, cached per `Cache-Control: max-age`), `iss` ∈ `https://accounts.google.com|accounts.google.com`, `aud` ∈ `CLOUD0_JOBS_AUDIENCE` (a comma-separated list; one value is the old single-audience form — any listed audience opens every job, so one deployment can serve several Scheduler jobs that each use their own URL as audience), `exp`/`iat` (60 s skew), `email_verified: true` and `email` ∈ `CLOUD0_JOBS_INVOKERS` (case-insensitive). The cloud0 password (cookie or Basic auth) never opens this endpoint.
+Scheduled job (Cloud Scheduler). **Not** under `/api/v1` and **not** behind Zer0 sign-in: the caller sends a Google-signed OIDC ID token, `Authorization: Bearer <token>`. The server verifies the RS256 signature against Google's JWKS (`https://www.googleapis.com/oauth2/v3/certs`, cached per `Cache-Control: max-age`), `iss` ∈ `https://accounts.google.com|accounts.google.com`, `aud` ∈ `CLOUD0_JOBS_AUDIENCE` (a comma-separated list; one value is the old single-audience form — any listed audience opens every job, so one deployment can serve several Scheduler jobs that each use their own URL as audience), `exp`/`iat` (60 s skew), `email_verified: true` and `email` ∈ `CLOUD0_JOBS_INVOKERS` (case-insensitive). A cloud0 sign-in session never opens this endpoint.
 
 Body (every field optional, ≤ 64 KiB, unknown keys rejected; empty body = defaults):
 ```json
@@ -1002,7 +993,7 @@ Every successful run is also stored (table `spend_check_runs`, migration 0007: t
 | 503 | `jobs_auth_unavailable` | Google's signing keys could not be fetched |
 
 ### `POST /api/jobs/refresh`
-Scheduled form of the dashboard's **Refresh** buttons. Same auth as `spend-check` (OIDC token, `aud` ∈ `CLOUD0_JOBS_AUDIENCE`, `email` ∈ `CLOUD0_JOBS_INVOKERS`; the password never opens it). Body: none or `{}` (unknown keys → `400 invalid_request`).
+Scheduled form of the dashboard's **Refresh** buttons. Same auth as `spend-check` (OIDC token, `aud` ∈ `CLOUD0_JOBS_AUDIENCE`, `email` ∈ `CLOUD0_JOBS_INVOKERS`; a sign-in session never opens it). Body: none or `{}` (unknown keys → `400 invalid_request`).
 
 Runs, one after another through the same refresh runner as `POST /api/v1/refresh` (same sources, same `runs`/`run_sources` rows, same one-refresh-at-a-time lock):
 1. `{"mode": "week", "week": <current week>}`;
@@ -1032,7 +1023,7 @@ A step that finds another refresh running is **skipped** (not waited on). A sour
 ## Summary (home page, 2026-12-01)
 
 ### `GET /api/v1/summary`
-The home page's health checklist: the major issues across `CLOUD0_GCP_PROJECTS`, each with a one-line explanation, its key number and a link to the tab with the details. No query parameters. **Always 200** (except the password gate): every check runs concurrently under its own timeout (20 s); a check whose source fails, times out or panics is returned with `status: "unknown"` and `error`, never failing the response.
+The home page's health checklist: the major issues across `CLOUD0_GCP_PROJECTS`, each with a one-line explanation, its key number and a link to the tab with the details. No query parameters. **Always 200** (except the sign-in gate): every check runs concurrently under its own timeout (20 s); a check whose source fails, times out or panics is returned with `status: "unknown"` and `error`, never failing the response.
 
 200:
 ```json

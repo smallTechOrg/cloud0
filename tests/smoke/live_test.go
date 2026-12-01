@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -61,8 +62,12 @@ func childEnv(dbPath string, port int) []string {
 		case "CLOUD0_PORT", "CLOUD0_DB_PATH", "CLOUD0_DATABASE_URL", "CLOUD0_BIND", "PORT", "CLOUD0_COST_COLUMNS", "CLOUD0_VENDOR_COLUMNS":
 			continue
 		}
+		if slices.Contains(testenv.Zer0EnvNames, strings.SplitN(kv, "=", 2)[0]) {
+			continue // a throwaway Zer0 config below; the client signs in with a session minted for it
+		}
 		env = append(env, kv)
 	}
+	env = append(env, testenv.Zer0ServeEnv(port)...)
 	return append(env,
 		testenv.DBEnv(dbPath),
 		"CLOUD0_PORT="+strconv.Itoa(port),
@@ -166,7 +171,7 @@ func TestLive_RefreshSmokeWeekEndToEnd(t *testing.T) {
 	t.Cleanup(func() { _ = stop() })
 
 	base := fmt.Sprintf("http://127.0.0.1:%d", port)
-	client := &http.Client{Timeout: 150 * time.Second} // refresh has a 120 s server-side timeout
+	client := testenv.SignedInClient(150 * time.Second) // refresh has a 120 s server-side timeout
 
 	// 4. wait for health, including bigquery.status == "ok" (startup dry-run)
 	var health map[string]any

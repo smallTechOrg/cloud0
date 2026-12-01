@@ -19,6 +19,7 @@ import (
 	"github.com/smallTechOrg/cloud0/internal/spendcheck"
 	"github.com/smallTechOrg/cloud0/internal/store"
 	"github.com/smallTechOrg/cloud0/internal/testenv"
+	"github.com/smallTechOrg/cloud0/internal/zer0/zer0test"
 )
 
 const (
@@ -47,7 +48,11 @@ func jobsConfig(t *testing.T, audience, invokers string) config.Config {
 			"CLOUD0_BILLING_EXPORT_TABLE": "my-project.my_dataset.my_table",
 			"CLOUD0_BIGQUERY_PROJECT":     "my-project",
 			"CLOUD0_SETTLE_HOURS":         "0",
-			"CLOUD0_PASSWORD":             "placeholder-password",
+			"CLOUD0_ZER0_ISSUER":          "https://zer0.test",
+			"CLOUD0_ZER0_TENANT":          zer0test.Tenant,
+			"CLOUD0_ZER0_CLIENT_ID":       zer0test.ClientID,
+			"CLOUD0_ZER0_CLIENT_SECRET":   zer0test.ClientSecret,
+			"CLOUD0_PUBLIC_URL":           webPublicURL,
 			"CLOUD0_JOBS_AUDIENCE":        audience,
 			"CLOUD0_JOBS_INVOKERS":        invokers,
 		}[k]
@@ -130,7 +135,7 @@ func TestSpendCheck_Auth(t *testing.T) {
 		"unknown email":    env.token(func(m map[string]any) { m["email"] = "intruder@x.iam.gserviceaccount.com" }),
 		"unverified email": env.token(func(m map[string]any) { m["email_verified"] = false }),
 		"bad signature":    env.token(nil)[:len(env.token(nil))-4] + "AAAA",
-		"password instead": "placeholder-password",
+		"other secret":     "placeholder-password",
 	}
 	for name, tok := range cases {
 		rec := env.post(tok, "")
@@ -138,7 +143,7 @@ func TestSpendCheck_Auth(t *testing.T) {
 			t.Errorf("%s: status %d %s", name, rec.Code, rec.Body)
 		}
 	}
-	// Basic auth with the cloud0 password does not open the job endpoint.
+	// HTTP Basic auth does not open the job endpoint.
 	req := httptest.NewRequest(http.MethodPost, "/api/jobs/spend-check", nil)
 	req.SetBasicAuth("", "placeholder-password")
 	rec := httptest.NewRecorder()
@@ -225,7 +230,7 @@ func TestJobsRouting(t *testing.T) {
 	}{
 		{http.MethodGet, "/api/jobs/spend-check", http.StatusMethodNotAllowed},
 		{http.MethodPost, "/api/jobs/nope", http.StatusNotFound},
-		{http.MethodGet, "/api/v1/health", http.StatusUnauthorized}, // the rest stays behind the password
+		{http.MethodGet, "/api/v1/health", http.StatusUnauthorized}, // the rest stays behind Zer0 sign-in
 	} {
 		rec := httptest.NewRecorder()
 		env.h.ServeHTTP(rec, httptest.NewRequest(c.method, c.path, nil))

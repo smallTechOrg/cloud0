@@ -90,8 +90,8 @@ function ConnectionStatus({ connection, health }: { connection: Connection; heal
 /** The signed-in person, their cloud0 role and "Sign out" (ends cloud0's own session only). */
 export function SignedIn({ session }: { session: SessionInfo | null }) {
   const user = session?.user;
-  if (!user || user.method === 'none') return null;
-  const who = user.method === 'password' ? 'Password sign-in' : (user.name || user.email || 'Signed in');
+  if (!user) return null;
+  const who = user.name || user.email || 'Signed in';
   return (
     <form method="post" action={LOGOUT_PATH} className={styles.user} data-testid="signed-in">
       <span className={styles.userName} title={user.email ?? undefined}>

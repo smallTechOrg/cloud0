@@ -88,7 +88,7 @@ func TestLive_Phase2Gate(t *testing.T) {
 	})
 
 	base := fmt.Sprintf("http://127.0.0.1:%d", port)
-	client := &http.Client{Timeout: 400 * time.Second}
+	client := testenv.SignedInClient(400 * time.Second)
 
 	deadline := time.Now().Add(90 * time.Second)
 	for {

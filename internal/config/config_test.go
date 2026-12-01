@@ -231,32 +231,16 @@ func TestLoad_ProposerSettings(t *testing.T) {
 	}
 }
 
-func TestLoad_PasswordIsOptionalAndNeverPrinted(t *testing.T) {
-	cfg, err := Load(env(minimal()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Password != "" || cfg.Redacted()["password"] != "unset" {
-		t.Errorf("unset password: set=%v redacted=%v", cfg.Password != "", cfg.Redacted()["password"])
-	}
-
+// The shared password is gone: CLOUD0_PASSWORD is ignored and never printed.
+func TestLoad_PasswordIsIgnored(t *testing.T) {
 	m := minimal()
-	m["CLOUD0_PASSWORD"] = "  placeholder-password  "
-	cfg, err = Load(env(m))
+	m["CLOUD0_PASSWORD"] = "placeholder-password"
+	cfg, err := Load(env(m))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Password != "placeholder-password" {
-		t.Errorf("password not read/trimmed")
-	}
-	r := cfg.Redacted()
-	if r["password"] != "set" {
-		t.Errorf("redacted password = %v, want set", r["password"])
-	}
-	for k, v := range r {
-		if s, ok := v.(string); ok && strings.Contains(s, "placeholder-password") {
-			t.Errorf("redacted view leaks the password under %q", k)
-		}
+	if s := fmt.Sprint(cfg.Redacted()); strings.Contains(s, "placeholder-password") || strings.Contains(s, "password") {
+		t.Errorf("redacted view mentions the password: %s", s)
 	}
 }
 
@@ -357,38 +341,33 @@ func TestLoad_PublicURLIsOptionalAndNormalised(t *testing.T) {
 }
 
 func TestLoad_Zer0(t *testing.T) {
-	// Unset: Zer0 off, the password alone signs in.
+	// Unset: Load accepts it (migrate needs no Zer0), serve would refuse.
 	m := minimal()
-	m["CLOUD0_PASSWORD"] = "pw"
 	cfg, err := Load(env(m))
-	if err != nil || cfg.Zer0IdentityConfigured() || cfg.Zer0WebConfigured() || !cfg.PasswordLogin() || cfg.RequireIdentity {
-		t.Fatalf("unset: %+v %v", cfg, err)
+	all := []string{"CLOUD0_ZER0_ISSUER", "CLOUD0_ZER0_TENANT", "CLOUD0_ZER0_CLIENT_ID", "CLOUD0_ZER0_CLIENT_SECRET", "CLOUD0_PUBLIC_URL"}
+	if err != nil || cfg.Zer0IdentityConfigured() || cfg.Zer0WebConfigured() || fmt.Sprint(cfg.Zer0Missing()) != fmt.Sprint(all) {
+		t.Fatalf("unset: %v %v", cfg.Zer0Missing(), err)
 	}
 
-	// Issuer + tenant only: MCP identity on, web sign-in unchanged.
+	// Issuer + tenant only: MCP identity verifiable, but not enough to serve.
 	m["CLOUD0_ZER0_ISSUER"] = "https://zer0.example.com/"
 	m["CLOUD0_ZER0_TENANT"] = "smalltech"
-	m["CLOUD0_REQUIRE_IDENTITY"] = "true"
 	cfg, err = Load(env(m))
-	if err != nil || !cfg.Zer0IdentityConfigured() || cfg.Zer0WebConfigured() || !cfg.PasswordLogin() || !cfg.RequireIdentity ||
+	if err != nil || !cfg.Zer0IdentityConfigured() || cfg.Zer0WebConfigured() || len(cfg.Zer0Missing()) != 3 ||
 		cfg.Zer0Issuer != "https://zer0.example.com" {
-		t.Fatalf("identity only: %+v %v", cfg, err)
+		t.Fatalf("identity only: %v %v", cfg.Zer0Missing(), err)
 	}
 
-	// Full set: web sign-in on, the password off unless CLOUD0_LEGACY_LOGIN=true.
+	// Full set: Zer0 sign-in on, nothing missing.
 	m["CLOUD0_ZER0_CLIENT_ID"] = "cloud0"
 	m["CLOUD0_ZER0_CLIENT_SECRET"] = "very-secret-value"
 	m["CLOUD0_PUBLIC_URL"] = "https://cloud0.smalltech.in"
 	cfg, err = Load(env(m))
-	if err != nil || !cfg.Zer0WebConfigured() || cfg.PasswordLogin() {
+	if err != nil || !cfg.Zer0WebConfigured() || len(cfg.Zer0Missing()) != 0 {
 		t.Fatalf("web: %+v %v", cfg, err)
 	}
 	if s := fmt.Sprint(cfg.Redacted()); strings.Contains(s, "very-secret-value") || !strings.Contains(s, "zer0_client_secret:set") {
 		t.Fatalf("redacted: %s", s)
-	}
-	m["CLOUD0_LEGACY_LOGIN"] = "true"
-	if cfg, err = Load(env(m)); err != nil || !cfg.PasswordLogin() {
-		t.Fatalf("legacy: %v", err)
 	}
 
 	bad := []struct {
@@ -403,9 +382,6 @@ func TestLoad_Zer0(t *testing.T) {
 			"CLOUD0_ZER0_CLIENT_ID": "cloud0", "CLOUD0_PUBLIC_URL": "https://c.example.com"}},
 		{"web sign-in without public URL", "CLOUD0_PUBLIC_URL", map[string]string{"CLOUD0_ZER0_ISSUER": "https://z.example.com", "CLOUD0_ZER0_TENANT": "smalltech",
 			"CLOUD0_ZER0_CLIENT_ID": "cloud0", "CLOUD0_ZER0_CLIENT_SECRET": "s"}},
-		{"require identity without issuer", "CLOUD0_REQUIRE_IDENTITY", map[string]string{"CLOUD0_REQUIRE_IDENTITY": "true"}},
-		{"require identity not a bool", "CLOUD0_REQUIRE_IDENTITY", map[string]string{"CLOUD0_REQUIRE_IDENTITY": "yes please"}},
-		{"legacy login without password", "CLOUD0_LEGACY_LOGIN", map[string]string{"CLOUD0_LEGACY_LOGIN": "true"}},
 	}
 	for _, tc := range bad {
 		m := minimal()

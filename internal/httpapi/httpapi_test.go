@@ -16,6 +16,7 @@ import (
 	"github.com/smallTechOrg/cloud0/internal/store"
 	"github.com/smallTechOrg/cloud0/internal/testenv"
 	"github.com/smallTechOrg/cloud0/internal/webui"
+	"github.com/smallTechOrg/cloud0/internal/zer0/zer0test"
 )
 
 type fixture struct {
@@ -23,6 +24,8 @@ type fixture struct {
 	store *store.Store
 	logs  *bytes.Buffer
 	deps  Deps
+	// zer0 (MCP fixtures) is the fake Zer0 whose viewer identity f.mcp sends.
+	zer0 *zer0test.Issuer
 }
 
 func testConfig(t *testing.T) config.Config {
@@ -220,7 +223,8 @@ func TestRouting_UnknownAPIPathIs404EnvelopeAndWrongMethodIs405(t *testing.T) {
 
 func TestRouting_NonAPIPathsGoToTheUI(t *testing.T) {
 	f := newFixture(t, true, time.Now())
-	for _, p := range []string{"/", "/anything/else", "/_next/static/x.css"} {
+	// ("/" sends a signed-in browser to /app: gate_test.go.)
+	for _, p := range []string{"/app", "/anything/else", "/_next/static/x.css"} {
 		res, err := http.Get(f.srv.URL + p)
 		if err != nil {
 			t.Fatal(err)

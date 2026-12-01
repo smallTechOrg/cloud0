@@ -57,10 +57,10 @@ type accessRequests struct {
 }
 
 func newAccessRequests(deps Deps) *accessRequests {
-	// The IP-hash salt is derived from the server's own secret (the password,
-	// when set) so stored hashes cannot be reversed by trying every IPv4
+	// The IP-hash salt is derived from the server's own secret (the Zer0
+	// client secret) so stored hashes cannot be reversed by trying every IPv4
 	// address without it. It needs no new configuration.
-	salt := sha256.Sum256([]byte("cloud0 access-request ip salt\x00" + deps.Config.Password + "\x00" + deps.Config.BillingExportTable))
+	salt := sha256.Sum256([]byte("cloud0 access-request ip salt\x00" + deps.Config.Zer0ClientSecret + "\x00" + deps.Config.BillingExportTable))
 	return &accessRequests{deps: deps, salt: salt[:], perIP: map[string][]time.Time{}}
 }
 

@@ -11,9 +11,8 @@ Contract mirrors tools0's `spec/mcp.md`. Code: `internal/httpapi/mcp.go`.
 - Protocol version: echoes the client's `protocolVersion` when it is `2025-06-18` or `2025-03-26`, else `2025-06-18`.
 - **Auth:** `Authorization: Bearer <token>`, compared in constant time against `CLOUD0_MCP_TOKEN` (comma-separated
   list allowed). Unset or empty = **disabled**: every call is 401. Missing or wrong token: HTTP 401 with a JSON-RPC
-  error body. The route bypasses the `CLOUD0_PASSWORD` login gate (an agent cannot sign in) but never the bearer check;
-  the cloud0 password is not accepted as an MCP token. Tool calls may also carry the person's identity
-  (`X-Zer0-Identity`, see *Identity* below).
+  error body. The route bypasses the Zer0 sign-in gate (an agent cannot sign in) but never the bearer check. Every
+  tool call must also carry the person's identity (`X-Zer0-Identity`, see *Identity* below).
 
 ## Read-only, snapshots only
 
@@ -112,10 +111,9 @@ Code: `internal/zer0` (verification), `internal/httpapi/mcp_identity.go` (enforc
   | token for another tenant | You don't have access to cloud0 in this organisation. Ask a Zer0 admin. |
   | invalid token (signature, iss, aud, expired, typ, unknown kid, malformed) | Your Zer0 identity could not be verified, so cloud0 refused the call. Try again; if it keeps failing, tell a Zer0 admin. |
   | Zer0's discovery/JWKS unreachable | cloud0 could not check your Zer0 identity right now (Zer0's signing keys did not load). Try again shortly. |
-  | header missing and `CLOUD0_REQUIRE_IDENTITY=true` | cloud0 needs to know who is asking, and this call carried no Zer0 identity. Ask through Zer0. |
+  | header missing | cloud0 needs to know who is asking, and this call carried no Zer0 identity. Ask through Zer0. |
 
-- Rollout: `CLOUD0_REQUIRE_IDENTITY` (default `false`). False: a call without the header runs as before and is
-  logged with `identity: "no identity"`; a call **with** the header is always verified and enforced. True: a missing
-  or invalid header is refused. If the header arrives while `CLOUD0_ZER0_ISSUER` is unset there is nothing to verify
-  against: it is ignored and logged (`REQUIRE_IDENTITY=true` without an issuer is a startup error).
+- Always required (the `CLOUD0_REQUIRE_IDENTITY` switch was removed): a missing or invalid header is refused.
+  `cloud0 serve` does not start without `CLOUD0_ZER0_ISSUER` and `CLOUD0_ZER0_TENANT`, so there is always an issuer to
+  verify against.
 - Logging (`msg: "mcp identity"`): `sub`, `tenant`, `tool`, role and `decision`. The token is never logged.
