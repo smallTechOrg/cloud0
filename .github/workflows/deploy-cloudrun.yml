@@ -4,7 +4,7 @@
 #
 # Auth is keyless: Workload Identity Federation (provider `cloud0-github` in pool `github`, restricted to push and
 # workflow_dispatch runs of this repo on the branches below; DEPLOY_REFS in provision.sh) impersonating the shared
-# github-actions-deployer. The service runs as
+# zer0-deployer (Zer0 family deployer). The service runs as
 # cloud0-reader.
 # The repo is public, so every identifier comes from repository secrets: GCP_PROJECT_ID, GCP_PROJECT_NUMBER,
 # CLOUD0_GCP_PROJECTS, CLOUD0_BIGQUERY_PROJECT, CLOUD0_BILLING_EXPORT_TABLE,
@@ -71,7 +71,7 @@ jobs:
       SERVICE: cloud0
       PROJECT: ${{ secrets.GCP_PROJECT_ID }}
       WORKLOAD_IDENTITY_PROVIDER: projects/${{ secrets.GCP_PROJECT_NUMBER }}/locations/global/workloadIdentityPools/github/providers/cloud0-github
-      DEPLOY_SERVICE_ACCOUNT: github-actions-deployer@${{ secrets.GCP_PROJECT_ID }}.iam.gserviceaccount.com
+      DEPLOY_SERVICE_ACCOUNT: zer0-deployer@${{ secrets.GCP_PROJECT_ID }}.iam.gserviceaccount.com
       DRILL_ROLLBACK: ${{ inputs.drill_rollback }}
     steps:
       - name: Check repository secrets
