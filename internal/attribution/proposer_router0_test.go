@@ -40,11 +40,11 @@ const goodRules = `{"rules":[
  {"match":{"field":"service","op":"equals","value":"Cloud Storage"},"action":{"shared":true},"confidence":"HIGH","rationale":"Shared storage."}
 ]}`
 
-func newTestProposer(t *testing.T, h http.HandlerFunc, model string) *openRouterProposer {
+func newTestProposer(t *testing.T, h http.HandlerFunc, model string) *router0Proposer {
 	t.Helper()
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	p := NewOpenRouterProposer(testKey, model, srv.Client()).(*openRouterProposer)
+	p := NewRouter0Proposer(testKey, "", model, srv.Client()).(*router0Proposer)
 	p.endpoint = srv.URL
 	p.backoff = time.Millisecond
 	return p
@@ -59,7 +59,7 @@ func captureLogs(t *testing.T) *bytes.Buffer {
 	return &buf
 }
 
-func TestOpenRouter_HappyPath(t *testing.T) {
+func TestRouter0_HappyPath(t *testing.T) {
 	logs := captureLogs(t)
 	var gotAuth string
 	var gotBody []byte
@@ -122,7 +122,7 @@ func TestOpenRouter_HappyPath(t *testing.T) {
 	}
 }
 
-func TestOpenRouter_ModelOverride(t *testing.T) {
+func TestRouter0_ModelOverride(t *testing.T) {
 	var req orRequest
 	p := newTestProposer(t, func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&req)
@@ -140,28 +140,34 @@ func TestOpenRouter_ModelOverride(t *testing.T) {
 	}
 }
 
-func TestOpenRouter_DefaultModelAndDisabled(t *testing.T) {
-	p := NewOpenRouterProposer("", "", nil)
+func TestRouter0_DefaultModelAndDisabled(t *testing.T) {
+	p := NewRouter0Proposer("", "", "", nil)
 	if p.Enabled() || p.Model() != "" {
 		t.Errorf("no key must disable: enabled=%v model=%q", p.Enabled(), p.Model())
 	}
 	var calls int32
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { atomic.AddInt32(&calls, 1) }))
 	defer srv.Close()
-	p.(*openRouterProposer).endpoint = srv.URL
+	p.(*router0Proposer).endpoint = srv.URL
 	if _, err := p.Propose(context.Background(), ProposeInput{Items: testItems()}); !errors.Is(err, ErrProposerNotConfigured) {
 		t.Errorf("err = %v, want ErrProposerNotConfigured", err)
 	}
 	if atomic.LoadInt32(&calls) != 0 {
 		t.Errorf("disabled proposer made a network call")
 	}
-	q := NewOpenRouterProposer(testKey, "", nil)
-	if !q.Enabled() || q.Model() != "anthropic/claude-sonnet-4-6" {
+	q := NewRouter0Proposer(testKey, "", "", nil)
+	if !q.Enabled() || q.Model() != "claude-sonnet-5-5" {
 		t.Errorf("default model wrong: %q", q.Model())
+	}
+	if ep := q.(*router0Proposer).endpoint; ep != "https://api.router0.smalltech.in/v1/chat/completions" {
+		t.Errorf("default endpoint = %q, want router0", ep)
+	}
+	if ep := NewRouter0Proposer(testKey, "https://gw.example/v1/", "", nil).(*router0Proposer).endpoint; ep != "https://gw.example/v1/chat/completions" {
+		t.Errorf("base URL override: endpoint = %q", ep)
 	}
 }
 
-func TestOpenRouter_CodeFencedAndProse(t *testing.T) {
+func TestRouter0_CodeFencedAndProse(t *testing.T) {
 	for name, content := range map[string]string{
 		"fenced json":   "```json\n" + goodRules + "\n```",
 		"fenced plain":  "```\n" + goodRules + "\n```",
@@ -181,7 +187,7 @@ func TestOpenRouter_CodeFencedAndProse(t *testing.T) {
 	}
 }
 
-func TestOpenRouter_InvalidRulesDroppedAndBombRejected(t *testing.T) {
+func TestRouter0_InvalidRulesDroppedAndBombRejected(t *testing.T) {
 	bomb := strings.Repeat("(a+)+", 60) // 300 chars: over the regex bound
 	content := `{"rules":[
  {"match":{"field":"nope","op":"contains","value":"x"},"action":{"product":"p"}},
@@ -213,7 +219,7 @@ func TestOpenRouter_InvalidRulesDroppedAndBombRejected(t *testing.T) {
 	}
 }
 
-func TestOpenRouter_CapsRuleCount(t *testing.T) {
+func TestRouter0_CapsRuleCount(t *testing.T) {
 	var sb strings.Builder
 	sb.WriteString(`{"rules":[`)
 	for i := 0; i < 30; i++ {
@@ -236,7 +242,7 @@ func TestOpenRouter_CapsRuleCount(t *testing.T) {
 	}
 }
 
-func TestOpenRouter_RetriesOn429ThenSucceeds(t *testing.T) {
+func TestRouter0_RetriesOn429ThenSucceeds(t *testing.T) {
 	var calls int32
 	p := newTestProposer(t, func(w http.ResponseWriter, r *http.Request) {
 		if atomic.AddInt32(&calls, 1) == 1 {
@@ -252,7 +258,7 @@ func TestOpenRouter_RetriesOn429ThenSucceeds(t *testing.T) {
 	}
 }
 
-func TestOpenRouter_ServerErrorFailsAfterOneRetry(t *testing.T) {
+func TestRouter0_ServerErrorFailsAfterOneRetry(t *testing.T) {
 	var calls int32
 	p := newTestProposer(t, func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&calls, 1)
@@ -271,7 +277,7 @@ func TestOpenRouter_ServerErrorFailsAfterOneRetry(t *testing.T) {
 	}
 }
 
-func TestOpenRouter_ClientErrorNotRetried(t *testing.T) {
+func TestRouter0_ClientErrorNotRetried(t *testing.T) {
 	var calls int32
 	p := newTestProposer(t, func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&calls, 1)
@@ -283,7 +289,7 @@ func TestOpenRouter_ClientErrorNotRetried(t *testing.T) {
 	}
 }
 
-func TestOpenRouter_BadOutputIsProposerFailed(t *testing.T) {
+func TestRouter0_BadOutputIsProposerFailed(t *testing.T) {
 	for name, body := range map[string]string{
 		"not json provider body": `<html>oops</html>`,
 		"no choices":             `{"choices":[]}`,
@@ -299,7 +305,7 @@ func TestOpenRouter_BadOutputIsProposerFailed(t *testing.T) {
 	}
 }
 
-func TestOpenRouter_ContextCancelled(t *testing.T) {
+func TestRouter0_ContextCancelled(t *testing.T) {
 	p := newTestProposer(t, func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():

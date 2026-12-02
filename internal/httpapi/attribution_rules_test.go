@@ -552,7 +552,7 @@ func TestAttributionPropose(t *testing.T) {
 	if st != 503 || rtErrCode(m) != "proposer_not_configured" || f.proposer.calls != calls {
 		t.Fatalf("disabled: %d %v", st, m)
 	}
-	if h := m["error"].(map[string]any)["hint"].(string); !strings.Contains(h, "CLOUD0_OPENROUTER_API_KEY") {
+	if h := m["error"].(map[string]any)["hint"].(string); !strings.Contains(h, "CLOUD0_LLM_API_KEY") {
 		t.Errorf("hint: %q", h)
 	}
 	if _, m := f.call(t, "GET", "/api/v1/attribution/rules", ""); m["proposer"].(map[string]any)["enabled"] != false {

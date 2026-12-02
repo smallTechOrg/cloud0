@@ -236,10 +236,10 @@ describe('ProposeDialog', () => {
     expect(h).toContain('nothing is applied automatically');
   });
   it('is disabled and explained when the proposer is not configured', () => {
-    for (const h of [propose({ configured: false }), propose({ state: { status: 'disabled', hint: 'Set CLOUD0_OPENROUTER_API_KEY in .env and restart to enable LLM rule proposals.' } })]) {
+    for (const h of [propose({ configured: false }), propose({ state: { status: 'disabled', hint: 'Set CLOUD0_LLM_API_KEY (a router0 key) and restart to enable LLM rule proposals.' } })]) {
       expect(h).toContain('data-testid="propose-btn"');
       expect(h).toMatch(/data-testid="propose-btn"[^>]*disabled/);
-      expect(h).toContain('set an OpenRouter key');
+      expect(h).toContain('set a router0 key');
       expect(h).toContain('Nothing is applied automatically');
     }
   });

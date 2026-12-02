@@ -272,7 +272,7 @@ CLOUD0_SMOKE_WEEK=2026-W42
 CLOUD0_E2E_PORT=8097
 ```
 
-Later phases add (documented when they land, all optional): `CLOUD0_OPENROUTER_API_KEY`, `CLOUD0_LLM_MODEL` (Phase 3, off by default), `CLOUD0_GROQ_API_KEY`, `CLOUD0_CLAUDE_USAGE_CMD` (Phase 4).
+Later phases add (documented when they land, all optional): `CLOUD0_LLM_API_KEY`, `CLOUD0_LLM_MODEL` (Phase 3, off by default), `CLOUD0_GROQ_API_KEY`, `CLOUD0_CLAUDE_USAGE_CMD` (Phase 4).
 
 ## Build and run commands
 

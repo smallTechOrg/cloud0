@@ -20,7 +20,7 @@ Assigns every snapshot row to a product and an environment using an ordered, det
 ## External Calls
 | System | Operation | On Failure |
 |---|---|---|
-| OpenRouter (only when `CLOUD0_OPENROUTER_API_KEY` set and the user clicks "Propose rules with LLM") | one chat completion returning JSON proposals | error shown; no rules change |
+| router0 (only when `CLOUD0_LLM_API_KEY` set and the user clicks "Propose rules with LLM") | one chat completion returning JSON proposals | error shown; no rules change |
 
 ## Business Rules
 - Precedence: label `product`/`app` and `env`/`environment` on the resource → project-level default (configurable per project) → name tokens (first matching token rule by priority) → `(unattributed)`.

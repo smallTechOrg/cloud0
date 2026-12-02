@@ -333,4 +333,4 @@ export function attributionCsvFilename(kind: 'unattributed' | 'label-suggestions
 // ---- Proposer state -----------------------------------------------------------------
 
 export const PROPOSER_DISABLED_TEXT =
-  'AI rule suggestions are off: set an OpenRouter key (CLOUD0_OPENROUTER_API_KEY in .env) and restart to enable. Nothing is applied automatically.';
+  'AI rule suggestions are off: set a router0 key (CLOUD0_LLM_API_KEY) and restart to enable. Nothing is applied automatically.';

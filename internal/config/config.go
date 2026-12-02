@@ -28,7 +28,8 @@ const (
 	DefaultSmokeWeek           = "2026-W42"
 	DefaultE2EPort             = 8097
 	DefaultCurrency            = "INR"
-	DefaultLLMModel            = "anthropic/claude-sonnet-4-6"
+	DefaultLLMModel            = "claude-sonnet-5-5"
+	DefaultLLMBaseURL          = "https://api.router0.smalltech.in/v1"
 	DefaultIaCBranch           = "main"
 	DefaultIaCDir              = "gcp/{project}"
 )
@@ -108,11 +109,13 @@ type Config struct {
 	CostColumns   string
 	VendorColumns string
 
-	// OpenRouterAPIKey (CLOUD0_OPENROUTER_API_KEY) enables the optional,
+	// LLMAPIKey (CLOUD0_LLM_API_KEY) is a router0 key and enables the optional,
 	// off-by-default LLM rule proposer. A secret: never printed; Redacted()
-	// reports only set/unset. LLMModel (CLOUD0_LLM_MODEL) is its model slug.
-	OpenRouterAPIKey string
-	LLMModel         string
+	// reports only set/unset. LLMBaseURL (CLOUD0_LLM_BASE_URL) is router0's
+	// OpenAI-compatible base URL and LLMModel (CLOUD0_LLM_MODEL) its model id.
+	LLMAPIKey  string
+	LLMBaseURL string
+	LLMModel   string
 
 	// IaC write path (spec/api.md → Alerts additions → Writes go through the
 	// infra repo). IaCRepo is "owner/repo"; IaCBranch the base branch the
@@ -271,7 +274,11 @@ func Load(getenv func(string) string) (Config, error) {
 	cfg.CostColumns = get("CLOUD0_COST_COLUMNS")
 	cfg.VendorColumns = get("CLOUD0_VENDOR_COLUMNS")
 
-	cfg.OpenRouterAPIKey = get("CLOUD0_OPENROUTER_API_KEY")
+	cfg.LLMAPIKey = get("CLOUD0_LLM_API_KEY")
+	cfg.LLMBaseURL = get("CLOUD0_LLM_BASE_URL")
+	if cfg.LLMBaseURL == "" {
+		cfg.LLMBaseURL = DefaultLLMBaseURL
+	}
 	cfg.LLMModel = get("CLOUD0_LLM_MODEL")
 	if cfg.LLMModel == "" {
 		cfg.LLMModel = DefaultLLMModel
@@ -324,7 +331,7 @@ func (c Config) Redacted() map[string]any {
 		creds = "set"
 	}
 	orKey := "unset"
-	if c.OpenRouterAPIKey != "" {
+	if c.LLMAPIKey != "" {
 		orKey = "set"
 	}
 	databaseURL := "unset"
@@ -355,7 +362,8 @@ func (c Config) Redacted() map[string]any {
 		"jobs_invokers":         len(c.JobsInvokers),
 		"mcp_enabled":           len(c.MCPTokens) > 0,
 		"public_url":            c.PublicURL,
-		"openrouter_api_key":    orKey,
+		"llm_api_key":           orKey,
+		"llm_base_url":          c.LLMBaseURL,
 		"llm_model":             c.LLMModel,
 		"credentials":           creds,
 		"projects":              c.Projects,

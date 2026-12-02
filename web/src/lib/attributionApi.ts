@@ -111,7 +111,7 @@ export function getRightsizing(params: { week?: WeekID; scope?: Scope } = {}): P
   return request<RightsizingResponse>(`/rightsizing${qs(params)}`);
 }
 
-/** 503 proposer_not_configured when CLOUD0_OPENROUTER_API_KEY is unset. Never applies rules. */
+/** 503 proposer_not_configured when CLOUD0_LLM_API_KEY is unset. Never applies rules. */
 export function proposeRules(body: ProposeRequest = {}): Promise<ProposeResponse> {
   return request<ProposeResponse>('/attribution/propose', send('POST', body));
 }

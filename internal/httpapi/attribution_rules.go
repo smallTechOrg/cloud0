@@ -63,7 +63,7 @@ func errAttrInvalidAllocate(v string) *APIError {
 func errAttrProposerNotConfigured() *APIError {
 	return (&APIError{Status: http.StatusServiceUnavailable, Code: attribution.CodeProposerNotConfigured,
 		Message: "The LLM rule proposer is not configured."}).
-		WithHint("Set CLOUD0_OPENROUTER_API_KEY in .env and restart to enable LLM rule proposals.")
+		WithHint("Set CLOUD0_LLM_API_KEY (a router0 key) and restart to enable LLM rule proposals.")
 }
 
 func errAttrProposerFailed(err error) *APIError {
