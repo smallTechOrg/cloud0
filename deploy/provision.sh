@@ -7,9 +7,9 @@
 # Creates: the Artifact Registry repo `cloud0`; on the shared Cloud SQL instance ai-agent-db (Postgres 17, private
 # IP) the user cloud0_app and the database cloud0 it owns, whose connection URL becomes the Secret Manager secret
 # cloud0-database-url (CLOUD0_DATABASE_URL); and the Workload Identity provider `cloud0-github` (pool `github`) that lets this repo's push /
-# workflow_dispatch runs impersonate the shared deployer github-actions-deployer. That account must already exist and
-# already holds Cloud Run Admin, Artifact Registry writer and Service Account User on the project (it deploys the
-# other services too), so nothing is granted to it here. The service runs as the existing read-only cloud0-reader
+# workflow_dispatch runs impersonate the Zer0 family deployer zer0-deployer. That account must already exist and
+# its grants (run.admin on cloud0, run.developer on cloud0-migrate, actAs cloud0-reader, image push) live in
+# smallTechOrg/infra (platform_deployers.tf), so nothing is granted to it here. The service runs as the existing read-only cloud0-reader
 # (README section 10).
 #
 # The repo is public, so identifiers go to GitHub repository secrets, never into the workflow: the project id and
@@ -124,7 +124,7 @@ PROJECT="${PROJECT:-$(setting CLOUD0_BIGQUERY_PROJECT)}"
 PROJECT_NUMBER="$(gcloud projects describe "$PROJECT" --format='value(projectNumber)')"
 G=(--project "$PROJECT")
 RUN_SA="cloud0-reader@${PROJECT}.iam.gserviceaccount.com"
-DEPLOY_SA="github-actions-deployer@${PROJECT}.iam.gserviceaccount.com"
+DEPLOY_SA="zer0-deployer@${PROJECT}.iam.gserviceaccount.com"
 
 echo "== APIs"
 gcloud services enable run.googleapis.com artifactregistry.googleapis.com iam.googleapis.com \
@@ -147,7 +147,7 @@ gcloud iam service-accounts describe "$RUN_SA" "${G[@]}" >/dev/null 2>&1 \
 exists "cloud0-reader (runtime)"
 gcloud iam service-accounts describe "$DEPLOY_SA" "${G[@]}" >/dev/null 2>&1 \
   || die "$DEPLOY_SA is missing: it is the shared GitHub deployer and is not created here"
-exists "github-actions-deployer (shared deployer)"
+exists "zer0-deployer (Zer0 family deployer)"
 
 echo "== Cloud SQL ($SQL_INSTANCE)"
 SQL_IP="${SQL_PRIVATE_IP:-}"
@@ -221,7 +221,7 @@ fi
 retry gcloud iam service-accounts add-iam-policy-binding "$DEPLOY_SA" --role roles/iam.workloadIdentityUser \
   --member "principalSet://iam.googleapis.com/projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/${WIF_POOL}/attribute.repository/${GH_REPO}" \
   "${G[@]}"
-granted "$GH_REPO: roles/iam.workloadIdentityUser on github-actions-deployer"
+granted "$GH_REPO: roles/iam.workloadIdentityUser on zer0-deployer"
 
 if [ -n "$GITHUB_APP_KEY" ]; then
   echo "== GitHub App private key (Secret Manager)"

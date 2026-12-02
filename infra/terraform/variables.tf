@@ -35,7 +35,7 @@ variable "wif_provider_id" {
 variable "deployer_service_account" {
   description = "Account id (before @) of the GitHub deployer service account. Often shared, so only cloud0's binding on it is managed."
   type        = string
-  default     = "github-actions-deployer"
+  default     = "zer0-deployer"
 }
 
 variable "runtime_service_account" {
