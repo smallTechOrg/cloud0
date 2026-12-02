@@ -179,11 +179,13 @@ if gcloud sql databases list --instance "$SQL_INSTANCE" "${G[@]}" --format='valu
 else
   [ -n "$DB_PASSWORD" ] || die "database $DB_NAME is missing but $DB_USER already existed: rotate its password (above) and re-run, or create the database as $DB_USER"
   # The instance has only a private IP, so the database is created from inside the VPC by a one-off job, connected
-  # as the app user, so that user owns it and its public schema (as workshop0's dbinit does). The job is deleted
-  # afterwards because its environment holds the password.
+  # as the app user, so that user owns it and its public schema (as workshop0's dbinit does). The password comes from
+  # the Secret Manager secret (stored above), never from plain env or args: those are readable by anyone who can view
+  # the job. The job connects to the "postgres" database by swapping the URL's path.
+  # shellcheck disable=SC2016  # expanded inside the job, not here
   gcloud run jobs create "$DBINIT_JOB" --region "$REGION" --image docker.io/library/postgres:17-alpine \
-    --command psql --args="-v,ON_ERROR_STOP=1,-c,CREATE DATABASE ${DB_NAME}" \
-    --set-env-vars "PGHOST=${SQL_IP},PGUSER=${DB_USER},PGPASSWORD=${DB_PASSWORD},PGDATABASE=postgres,PGSSLMODE=require" \
+    --command sh --args='^|^-c|exec psql -v ON_ERROR_STOP=1 "${CLOUD0_DATABASE_URL%/*}/postgres?sslmode=require" -c "CREATE DATABASE ${DBINIT_DB}"' \
+    --set-env-vars "DBINIT_DB=${DB_NAME}" --set-secrets "CLOUD0_DATABASE_URL=${DATABASE_URL_SECRET}:latest" \
     --service-account "$RUN_SA" --network default --subnet default --vpc-egress private-ranges-only \
     --max-retries 0 --task-timeout 120 "${G[@]}" --quiet >/dev/null
   if ! gcloud run jobs execute "$DBINIT_JOB" --region "$REGION" --wait "${G[@]}" >/dev/null; then
