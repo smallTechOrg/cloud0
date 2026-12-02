@@ -11,13 +11,15 @@
 # CLOUD0_PUBLIC_URL, CLOUD0_ZER0_ISSUER, CLOUD0_ZER0_TENANT and CLOUD0_ZER0_CLIENT_ID
 # ("Sign in with Google" through Zer0 is the only sign-in; cloud0 refuses to start without them; README -> Sign in
 # with Zer0),
-# and optionally CLOUD0_BILLING_ACCOUNT_ID, CLOUD0_OPENROUTER_API_KEY, CLOUD0_IAC_REPO, CLOUD0_GITHUB_APP_ID,
+# and optionally CLOUD0_BILLING_ACCOUNT_ID, CLOUD0_IAC_REPO, CLOUD0_GITHUB_APP_ID,
 # CLOUD0_GITHUB_APP_INSTALLATION_ID (alert changes become pull requests on that infra repo; the App's private key is the
 # Secret Manager secret cloud0-github-app-key), CLOUD0_JOBS_AUDIENCE and CLOUD0_JOBS_INVOKERS (scheduled jobs).
 # Real secrets never pass through GitHub: Cloud Run reads them from Secret Manager (project GCP_PROJECT_ID) as
 # cloud0-reader at start-up. Required: cloud0-database-url (CLOUD0_DATABASE_URL) and cloud0-zer0-client-secret
 # (CLOUD0_ZER0_CLIENT_SECRET); optional: cloud0-mcp-token (CLOUD0_MCP_TOKEN, bearer token(s) for the read-only MCP
-# endpoint /mcp used by Zer0; no enabled version = disabled; every tool call must also carry a valid X-Zer0-Identity).
+# endpoint /mcp used by Zer0; no enabled version = disabled; every tool call must also carry a valid X-Zer0-Identity)
+# and cloud0-router0-api-key (CLOUD0_LLM_API_KEY, a router0 key for the optional LLM rule proposer; no enabled version =
+# proposer disabled).
 # Rotate with `gcloud secrets versions add <name> --data-file=-`; the next deploy picks up :latest (README -> Secrets).
 # Optional repository *variables* CLOUD0_IAC_BRANCH, CLOUD0_IAC_DIR and CLOUD0_IAC_AUTOMERGE override their defaults;
 # CLOUD0_LABELS_IMPERSONATE overrides the labels-writer account cloud0-reader impersonates (default cloud0-labels@PROJECT).
@@ -137,7 +139,6 @@ jobs:
           CLOUD0_BIGQUERY_PROJECT: ${{ secrets.CLOUD0_BIGQUERY_PROJECT }}
           CLOUD0_BILLING_EXPORT_TABLE: ${{ secrets.CLOUD0_BILLING_EXPORT_TABLE }}
           CLOUD0_BILLING_ACCOUNT_ID: ${{ secrets.CLOUD0_BILLING_ACCOUNT_ID }}
-          CLOUD0_OPENROUTER_API_KEY: ${{ secrets.CLOUD0_OPENROUTER_API_KEY }}
           CLOUD0_COST_COLUMNS: ${{ vars.CLOUD0_COST_COLUMNS }}
           CLOUD0_VENDOR_COLUMNS: ${{ vars.CLOUD0_VENDOR_COLUMNS }}
           CLOUD0_IAC_REPO: ${{ secrets.CLOUD0_IAC_REPO }}
@@ -176,6 +177,12 @@ jobs:
           else
             echo "::notice::No cloud0-mcp-token secret: the MCP endpoint /mcp stays disabled."
           fi
+          # The optional LLM rule proposer calls router0 (OpenAI-compatible gateway) with this key.
+          if has_version cloud0-router0-api-key; then
+            RUNTIME_SECRETS="${RUNTIME_SECRETS},CLOUD0_LLM_API_KEY=cloud0-router0-api-key:latest"
+          else
+            echo "::notice::No cloud0-router0-api-key secret version: the LLM rule proposer stays disabled."
+          fi
           echo "RUNTIME_SECRETS=${RUNTIME_SECRETS}" >> "$GITHUB_ENV"
 
           # cloud0 never writes alerting config to GCP: Apply opens a pull request on the infra repo through a GitHub
@@ -200,7 +207,7 @@ jobs:
           import json, os, sys
           env = {k: os.environ[k] for k in ["CLOUD0_GCP_PROJECTS", "CLOUD0_BIGQUERY_PROJECT", "CLOUD0_BILLING_EXPORT_TABLE"]}
           env.update({k: os.environ[k] for k in ["CLOUD0_ZER0_ISSUER", "CLOUD0_ZER0_TENANT", "CLOUD0_ZER0_CLIENT_ID"]})
-          env.update({k: os.environ[k] for k in ["CLOUD0_BILLING_ACCOUNT_ID", "CLOUD0_OPENROUTER_API_KEY", "CLOUD0_LABELS_IMPERSONATE", "CLOUD0_COST_COLUMNS", "CLOUD0_VENDOR_COLUMNS",
+          env.update({k: os.environ[k] for k in ["CLOUD0_BILLING_ACCOUNT_ID", "CLOUD0_LABELS_IMPERSONATE", "CLOUD0_COST_COLUMNS", "CLOUD0_VENDOR_COLUMNS",
                                                  "CLOUD0_IAC_REPO", "CLOUD0_GITHUB_APP_ID", "CLOUD0_GITHUB_APP_INSTALLATION_ID", "CLOUD0_GITHUB_APP_KEY_FILE",
                                                  "CLOUD0_IAC_BRANCH", "CLOUD0_IAC_DIR", "CLOUD0_IAC_AUTOMERGE", "CLOUD0_JOBS_AUDIENCE", "CLOUD0_JOBS_INVOKERS", "CLOUD0_PUBLIC_URL"] if os.environ.get(k)})
           env.update(CLOUD0_LOG_LEVEL="info")

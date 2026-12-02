@@ -73,8 +73,8 @@ test('Attribution tab: coverage → rules → seed preview (no apply) → unattr
   // (7) Propose button is always shown, and its state is explained.
   const btn = page.getByTestId('propose-btn');
   await expect(btn).toBeVisible();
-  await expect(page.getByTestId('propose-explain')).toContainText(/OpenRouter key|nothing is applied automatically/i);
+  await expect(page.getByTestId('propose-explain')).toContainText(/router0 key|nothing is applied automatically/i);
   if (await btn.isDisabled()) {
-    await expect(page.getByTestId('propose-explain')).toContainText('set an OpenRouter key');
+    await expect(page.getByTestId('propose-explain')).toContainText('set a router0 key');
   }
 });

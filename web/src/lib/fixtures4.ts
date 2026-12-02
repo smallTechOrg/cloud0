@@ -282,7 +282,7 @@ export const rightsizingFixture: RightsizingResponse = {
 
 export const proposeFixture: ProposeResponse = {
   week: '2026-W43',
-  model: 'anthropic/claude-sonnet-4-6',
+  model: 'claude-sonnet-5-5',
   latency_ms: 2400,
   input_tokens: 1850,
   output_tokens: 420,

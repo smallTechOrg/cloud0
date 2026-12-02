@@ -109,8 +109,9 @@ cp .env.example .env
 | `CLOUD0_CURRENCY` | no | `INR` | 3-letter ISO 4217 code of the billing export's `currency` column. Display only: used to format every money value; no conversion is applied. |
 | `CLOUD0_COST_COLUMNS` | no | unset → dynamic | Cost-table service columns. Unset: one column per billing service with cost in the range, largest net first. Set: `;`-separated `[key:]Label[=Service\|Service…]` pinned in that order; unlisted services with cost are appended as extra columns. Example in `.env.example`. Invalid → exit 2. |
 | `CLOUD0_VENDOR_COLUMNS` | no | unset | Vendor stub columns after "% change", `;`-separated `id:Label` (e.g. `groq:AI Cost (Groq); claude:claude (usage)`). A `groq` entry also shows the Groq quota rows on the Limits tab. |
-| `CLOUD0_OPENROUTER_API_KEY` | no | unset | Enables the optional LLM rule proposer (`POST /api/v1/attribution/propose`). Unset = disabled (503, no outbound call). Proposals are never applied automatically; prompts carry resource names/labels only, no amounts. Secret: keep in `.env`. |
-| `CLOUD0_LLM_MODEL` | no | `anthropic/claude-sonnet-4-6` | OpenRouter model slug used by the rule proposer. |
+| `CLOUD0_LLM_API_KEY` | no | unset | A router0 key (router0 is smallTech's OpenAI-compatible LLM gateway; all LLM calls go through it). Enables the optional LLM rule proposer (`POST /api/v1/attribution/propose`). Unset = disabled (503, no outbound call). Proposals are never applied automatically; prompts carry resource names/labels only, no amounts. Secret: keep in `.env`; on Cloud Run it comes from Secret Manager `cloud0-router0-api-key`. |
+| `CLOUD0_LLM_BASE_URL` | no | `https://api.router0.smalltech.in/v1` | router0's OpenAI-compatible base URL; the proposer POSTs to `<base>/chat/completions`. |
+| `CLOUD0_LLM_MODEL` | no | `claude-sonnet-5-5` | router0 model id used by the rule proposer. |
 | `CLOUD0_IAC_REPO` | no | unset | The Terraform infra repository (`owner/repo`) that alert changes are proposed on as pull requests. cloud0 never writes alerting config to GCP. See section 10. |
 | `CLOUD0_GITHUB_APP_ID` | no | unset | Numeric id of the GitHub App cloud0 uses on that repo. |
 | `CLOUD0_GITHUB_APP_INSTALLATION_ID` | no | unset | Id of the App's installation on that repo. |
@@ -285,7 +286,7 @@ All computed at read time from the latest snapshot of the selected week.
 | **Targets** | Monthly target per product with progress and projection. |
 | **Rightsizing** | Low-utilisation VMs with the evidence window (real Monitoring data). |
 
-**Rule proposer (optional, off by default).** `POST /api/v1/attribution/propose` answers `503 proposer_not_configured` and makes no outbound call unless `CLOUD0_OPENROUTER_API_KEY` is set; model from `CLOUD0_LLM_MODEL`. Prompts contain resource names, labels and project ids only, never amounts. Proposals are never applied automatically: you accept one by saving it in the rules editor.
+**Rule proposer (optional, off by default).** `POST /api/v1/attribution/propose` answers `503 proposer_not_configured` and makes no outbound call unless `CLOUD0_LLM_API_KEY` is set; model from `CLOUD0_LLM_MODEL`. Prompts contain resource names, labels and project ids only, never amounts. Proposals are never applied automatically: you accept one by saving it in the rules editor.
 
 **Errors triage.** The Errors tab now ranks each Cloud Run service and Error Reporting group as needs attention / watch / noise / healthy with plain-language reasons, 5xx and client-4xx rates, and the change against the previous week; samples link to Logs Explorer.
 
@@ -469,7 +470,7 @@ CLOUD0_ZER0_CLIENT_ID=cloud0 CLOUD0_ZER0_CLIENT_SECRET='<from Zer0>' bash deploy
 bash deploy/provision.sh --github-app-key /path/to/app-key.pem      # also stores the GitHub App key so Apply opens pull requests
 ```
 
-It creates the Artifact Registry repo `cloud0`, the Cloud SQL user `cloud0_app` and the database `cloud0` it owns on the shared `ai-agent-db` instance (Postgres 17, private IP), and the Workload Identity provider `cloud0-github`, which accepts only this repo's push and workflow_dispatch runs on `main` and the v0.1 feature branch (`DEPLOY_REFS`) and lets them deploy as the shared `github-actions-deployer` account (no GCP keys are stored in GitHub). It also writes the GitHub repository secrets the deploy reads, because the repo is public: `GCP_PROJECT_ID`, `GCP_PROJECT_NUMBER`, `CLOUD0_GCP_PROJECTS`, `CLOUD0_BIGQUERY_PROJECT`, `CLOUD0_BILLING_EXPORT_TABLE`, `CLOUD0_ZER0_ISSUER`, `CLOUD0_ZER0_TENANT`, `CLOUD0_PUBLIC_URL`, `CLOUD0_ZER0_CLIENT_ID` (from the environment only, never `.env`), and, if set, `CLOUD0_BILLING_ACCOUNT_ID`, `CLOUD0_OPENROUTER_API_KEY`, `CLOUD0_IAC_REPO`, `CLOUD0_GITHUB_APP_ID`, `CLOUD0_GITHUB_APP_INSTALLATION_ID`, `CLOUD0_JOBS_AUDIENCE` and `CLOUD0_JOBS_INVOKERS`. The real secrets go to Secret Manager instead (next paragraph). The service runs as the existing read-only `cloud0-reader` (section 10).
+It creates the Artifact Registry repo `cloud0`, the Cloud SQL user `cloud0_app` and the database `cloud0` it owns on the shared `ai-agent-db` instance (Postgres 17, private IP), and the Workload Identity provider `cloud0-github`, which accepts only this repo's push and workflow_dispatch runs on `main` and the v0.1 feature branch (`DEPLOY_REFS`) and lets them deploy as the shared `github-actions-deployer` account (no GCP keys are stored in GitHub). It also writes the GitHub repository secrets the deploy reads, because the repo is public: `GCP_PROJECT_ID`, `GCP_PROJECT_NUMBER`, `CLOUD0_GCP_PROJECTS`, `CLOUD0_BIGQUERY_PROJECT`, `CLOUD0_BILLING_EXPORT_TABLE`, `CLOUD0_ZER0_ISSUER`, `CLOUD0_ZER0_TENANT`, `CLOUD0_PUBLIC_URL`, `CLOUD0_ZER0_CLIENT_ID` (from the environment only, never `.env`), and, if set, `CLOUD0_BILLING_ACCOUNT_ID`, `CLOUD0_IAC_REPO`, `CLOUD0_GITHUB_APP_ID`, `CLOUD0_GITHUB_APP_INSTALLATION_ID`, `CLOUD0_JOBS_AUDIENCE` and `CLOUD0_JOBS_INVOKERS`. The real secrets go to Secret Manager instead (next paragraph). The service runs as the existing read-only `cloud0-reader` (section 10).
 
 **Secrets.** The database URL, the Zer0 client secret and the MCP token never pass through GitHub. They live in Secret Manager in the deploy project (`ai-agent-boilerplate0`), readable only by `cloud0-reader`, and Cloud Run reads them itself when an instance or the `cloud0-migrate` job starts (`--set-secrets …:latest`); their values never reach the workflow runner or its logs.
 
@@ -478,6 +479,7 @@ It creates the Artifact Registry repo `cloud0`, the Cloud SQL user `cloud0_app` 
 | `cloud0-database-url` | `CLOUD0_DATABASE_URL` (service and `cloud0-migrate` job) | yes | provision.sh when it creates the database user (a copy goes to the gitignored `.env.cloudrun`) |
 | `cloud0-zer0-client-secret` | `CLOUD0_ZER0_CLIENT_SECRET` | yes | provision.sh from the environment only (never `.env`) |
 | `cloud0-mcp-token` | `CLOUD0_MCP_TOKEN` | no (no enabled version = `/mcp` disabled) | provision.sh from the environment or `.env` |
+| `cloud0-router0-api-key` | `CLOUD0_LLM_API_KEY` | no (no enabled version = LLM rule proposer disabled) | by hand: `gcloud secrets versions add cloud0-router0-api-key --data-file=-` with a router0 key |
 | `cloud0-github-app-key` | file `/secrets/github/key.pem` (`CLOUD0_GITHUB_APP_KEY_FILE`) | no | `provision.sh --github-app-key` |
 
 The deploy refuses to run if either required secret has no enabled version. To rotate, add a version and redeploy (re-run the workflow, or push); the new revision and migrate job read `:latest`, and running instances keep the old value until replaced:

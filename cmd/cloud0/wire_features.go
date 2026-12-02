@@ -166,8 +166,8 @@ func buildAttribution(ctx context.Context, cfg config.Config, logger *slog.Logge
 		Detector:  attribution.NewDetector(),
 		Proposer:  attribution.NoopProposer{},
 	}
-	if cfg.OpenRouterAPIKey != "" {
-		deps.Proposer = attribution.NewOpenRouterProposer(cfg.OpenRouterAPIKey, cfg.LLMModel, nil)
+	if cfg.LLMAPIKey != "" {
+		deps.Proposer = attribution.NewRouter0Proposer(cfg.LLMAPIKey, cfg.LLMBaseURL, cfg.LLMModel, nil)
 	}
 	if inv, closeFn, err := attribution.NewInventory(ctx); err != nil {
 		logger.Error("attribution.inventory_client", slog.String("error", err.Error()))

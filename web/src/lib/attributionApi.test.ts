@@ -76,7 +76,7 @@ describe('attribution client URLs and methods', () => {
   });
 
   it('surfaces proposer_not_configured as an ApiError with status 503', async () => {
-    mockFetch(503, { error: { code: 'proposer_not_configured', message: 'Rule proposer is not configured.', hint: 'Set CLOUD0_OPENROUTER_API_KEY in .env and restart to enable LLM rule proposals.' } });
+    mockFetch(503, { error: { code: 'proposer_not_configured', message: 'Rule proposer is not configured.', hint: 'Set CLOUD0_LLM_API_KEY (a router0 key) and restart to enable LLM rule proposals.' } });
     const err = await proposeRules().catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect((err as ApiError).status).toBe(503);

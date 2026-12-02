@@ -13,10 +13,11 @@ import (
 )
 
 const (
-	// OpenRouterEndpoint is the chat-completions URL.
-	OpenRouterEndpoint = "https://openrouter.ai/api/v1/chat/completions"
+	// DefaultRouter0BaseURL is router0, smallTech's OpenAI-compatible LLM gateway; the proposer POSTs to
+	// <base>/chat/completions.
+	DefaultRouter0BaseURL = "https://api.router0.smalltech.in/v1"
 	// DefaultProposerModel is used when no model is configured.
-	DefaultProposerModel = "anthropic/claude-sonnet-4-6"
+	DefaultProposerModel = "claude-sonnet-5-5"
 	// DefaultMaxRules and MaxMaxRules bound ProposeInput.MaxRules.
 	DefaultMaxRules = 20
 	MaxMaxRules     = 50
@@ -27,7 +28,7 @@ const (
 	maxNotedRationale = 300
 )
 
-type openRouterProposer struct {
+type router0Proposer struct {
 	apiKey   string
 	model    string
 	httpc    *http.Client
@@ -35,23 +36,27 @@ type openRouterProposer struct {
 	backoff  time.Duration
 }
 
-// NewOpenRouterProposer returns the OpenRouter-backed Proposer. It is enabled
-// only when apiKey is non-empty; model defaults to DefaultProposerModel and a
-// nil httpc to a client with a 60 s timeout.
-func NewOpenRouterProposer(apiKey, model string, httpc *http.Client) Proposer {
-	apiKey, model = strings.TrimSpace(apiKey), strings.TrimSpace(model)
+// NewRouter0Proposer returns the Proposer backed by router0 (an OpenAI-compatible
+// chat-completions gateway). It is enabled only when apiKey is non-empty;
+// baseURL defaults to DefaultRouter0BaseURL, model to DefaultProposerModel and
+// a nil httpc to a client with a 60 s timeout.
+func NewRouter0Proposer(apiKey, baseURL, model string, httpc *http.Client) Proposer {
+	apiKey, baseURL, model = strings.TrimSpace(apiKey), strings.TrimSpace(baseURL), strings.TrimSpace(model)
+	if baseURL == "" {
+		baseURL = DefaultRouter0BaseURL
+	}
 	if model == "" {
 		model = DefaultProposerModel
 	}
 	if httpc == nil {
 		httpc = &http.Client{Timeout: proposerTimeout}
 	}
-	return &openRouterProposer{apiKey: apiKey, model: model, httpc: httpc, endpoint: OpenRouterEndpoint, backoff: 2 * time.Second}
+	return &router0Proposer{apiKey: apiKey, model: model, httpc: httpc, endpoint: strings.TrimRight(baseURL, "/") + "/chat/completions", backoff: 2 * time.Second}
 }
 
-func (p *openRouterProposer) Enabled() bool { return p.apiKey != "" }
+func (p *router0Proposer) Enabled() bool { return p.apiKey != "" }
 
-func (p *openRouterProposer) Model() string {
+func (p *router0Proposer) Model() string {
 	if !p.Enabled() {
 		return ""
 	}
@@ -92,7 +97,7 @@ func failf(format string, a ...any) error {
 // Propose makes one chat completion (plus at most one retry on 429/5xx),
 // parses the model's JSON defensively and returns validated, disabled
 // proposals. Prompts and the API key are never logged.
-func (p *openRouterProposer) Propose(ctx context.Context, in ProposeInput) (ProposeOutput, error) {
+func (p *router0Proposer) Propose(ctx context.Context, in ProposeInput) (ProposeOutput, error) {
 	if !p.Enabled() {
 		return ProposeOutput{}, ErrProposerNotConfigured
 	}
@@ -142,7 +147,7 @@ func (p *openRouterProposer) Propose(ctx context.Context, in ProposeInput) (Prop
 	return out, nil
 }
 
-func (p *openRouterProposer) call(ctx context.Context, body []byte) (orResponse, error) {
+func (p *router0Proposer) call(ctx context.Context, body []byte) (orResponse, error) {
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
 		if attempt > 0 {
@@ -165,14 +170,13 @@ func (p *openRouterProposer) call(ctx context.Context, body []byte) (orResponse,
 }
 
 // once performs a single HTTP exchange; retry reports a 429/5xx/transport error.
-func (p *openRouterProposer) once(ctx context.Context, body []byte) (orResponse, bool, error) {
+func (p *router0Proposer) once(ctx context.Context, body []byte) (orResponse, bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint, bytes.NewReader(body))
 	if err != nil {
 		return orResponse{}, false, failf("build request: %v", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+p.apiKey)
-	req.Header.Set("X-Title", "cloud0")
 	res, err := p.httpc.Do(req)
 	if err != nil {
 		// Never include the request (headers) in the message.

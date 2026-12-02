@@ -693,8 +693,8 @@ New error codes:
 | 400 | `invalid_allocate` | `allocate` not in `none|even|proportional` |
 | 400 | `invalid_target` | target amount not a finite number ≥ 0 (or `null` to clear), unknown product name, bad `month_from` |
 | 400 | `invalid_dimension` | `env`/`product` filter on `/cost/by-*` is not a valid name, `(shared)` or `(unattributed)` |
-| 503 | `proposer_not_configured` | `POST /attribution/propose` while `CLOUD0_OPENROUTER_API_KEY` is unset; **no outbound call is made**; `hint: "Set CLOUD0_OPENROUTER_API_KEY in .env and restart to enable LLM rule proposals."` |
-| 502 | `proposer_failed` | OpenRouter call failed or returned output that fails schema validation; no rules change |
+| 503 | `proposer_not_configured` | `POST /attribution/propose` while `CLOUD0_LLM_API_KEY` is unset; **no outbound call is made**; `hint: "Set CLOUD0_LLM_API_KEY (a router0 key) and restart to enable LLM rule proposals."` |
+| 502 | `proposer_failed` | router0 call failed or returned output that fails schema validation; no rules change |
 | 503 | `inventory_unavailable` | never returned by `GET /rightsizing` (source failures are reported inside `sources[]`); reserved |
 
 ### Semantics (the engine contract)
@@ -730,7 +730,7 @@ GET 200:
   "updated_at": "2026-10-27T09:00:00Z"
 }
 ```
-`allocate` is the persisted default (`attribution.allocate`), `aliases` the persisted seeder alias map (`attribution.seed.aliases`, JSON object alias→product), `proposer.enabled` is true iff `CLOUD0_OPENROUTER_API_KEY` is set (`model` = `CLOUD0_LLM_MODEL` or the default, else `null`). With no rules stored: `rules: []`, `updated_at: null`. Rules sorted by `(priority, id)`.
+`allocate` is the persisted default (`attribution.allocate`), `aliases` the persisted seeder alias map (`attribution.seed.aliases`, JSON object alias→product), `proposer.enabled` is true iff `CLOUD0_LLM_API_KEY` is set (`model` = `CLOUD0_LLM_MODEL` or the default, else `null`). With no rules stored: `rules: []`, `updated_at: null`. Rules sorted by `(priority, id)`.
 
 PUT body `{"rules": [Rule…], "allocate"?: "none|even|proportional", "aliases"?: {…}}` **replaces the whole list atomically**. A rule with `id` > 0 that exists keeps its id; `id` omitted/`0` is created (new id); stored ids absent from the body are deleted. Omitted `allocate`/`aliases` are left unchanged. Validation as in `invalid_rule` / `invalid_allocate`. 200: the GET body. Attribution is recomputed on the next read; snapshots are never modified. Writes are local (no GCP calls, no `change_history` row).
 
@@ -918,10 +918,10 @@ Query: `week` (default `default_week`; the window **ends** at this week), `scope
 - Cloud0 never modifies resources; advisory only. Dismissal is out of scope in Phase 3.
 
 ### `POST /api/v1/attribution/propose`
-Body `{"week": "2026-W43", "scope": "all", "max_rules": 20}` (all optional; `max_rules` 1–50, default 20). Optional and **off by default**: with `CLOUD0_OPENROUTER_API_KEY` unset → `503 proposer_not_configured` and zero outbound requests. Otherwise one batched OpenRouter chat completion over the week's unattributed items (resource names, labels, project ids, service names — **no costs**), schema-validated, returned as proposals; **never applied**:
+Body `{"week": "2026-W43", "scope": "all", "max_rules": 20}` (all optional; `max_rules` 1–50, default 20). Optional and **off by default**: with `CLOUD0_LLM_API_KEY` unset → `503 proposer_not_configured` and zero outbound requests. Otherwise one batched router0 (OpenAI-compatible) chat completion over the week's unattributed items (resource names, labels, project ids, service names — **no costs**), schema-validated, returned as proposals; **never applied**:
 ```json
 {
-  "week": "2026-W43", "model": "anthropic/claude-sonnet-4-6", "latency_ms": 2400, "input_tokens": 1850, "output_tokens": 420,
+  "week": "2026-W43", "model": "claude-sonnet-5-5", "latency_ms": 2400, "input_tokens": 1850, "output_tokens": 420,
   "proposals": [
     {"rule": {"id": null, "priority": 330, "match": {"field": "resource_name", "op": "contains", "value": "example-orphan"}, "action": {"product": "example-orphan"}, "enabled": true, "source": "proposed", "note": null},
      "confidence": "medium", "rationale": "Three resources share the token 'example-orphan'.", "covers": 3}

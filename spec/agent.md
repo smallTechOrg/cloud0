@@ -19,8 +19,8 @@ cloud0 replaces a hand-maintained spreadsheet with deterministic queries over bi
 
 ## Phase 3 optional rule proposer (the only LLM touchpoint, pluggable)
 
-- Interface in Go: `attribution.RuleProposer` with `Propose(ctx, unattributed []ResourceRef) ([]ProposedRule, error)`. Default implementation `NoopProposer` returns an empty list and the UI shows "LLM proposals disabled (set CLOUD0_OPENROUTER_API_KEY to enable)".
-- `OpenRouterProposer` is selected only when `CLOUD0_OPENROUTER_API_KEY` is set **and** the user clicks "Propose rules with LLM" — never automatically, never on a data path. Model from `CLOUD0_LLM_MODEL` (default `anthropic/claude-sonnet-4-6`, verified with one minimal real call when the phase is built, per `tech-stack.md`).
+- Interface in Go: `attribution.RuleProposer` with `Propose(ctx, unattributed []ResourceRef) ([]ProposedRule, error)`. Default implementation `NoopProposer` returns an empty list and the UI shows "LLM proposals disabled (set CLOUD0_LLM_API_KEY to enable)".
+- `Router0Proposer` is selected only when `CLOUD0_LLM_API_KEY` is set **and** the user clicks "Propose rules with LLM" — never automatically, never on a data path. Model from `CLOUD0_LLM_MODEL` (default `claude-sonnet-5-5`, verified with one minimal real call when the phase is built, per `tech-stack.md`).
 - Composition: single tool-less call (pattern #1 degenerate to one step) → JSON array of `{match_kind, pattern, product, environment, confidence, rationale}` validated against a schema (#18) → shown as *proposals* the user accepts/edits/rejects (#13). Accepted proposals become ordinary rules indistinguishable from hand-written ones; the proposer never writes rules itself.
 - Prompt is a file (`internal/attribution/prompts/propose_rules.md`), inputs are resource names/labels/project IDs only (no costs), the call is logged with latency and token counts, and the whole package is absent from the binary's hot path when disabled.
-- No key, no model slug, no OpenRouter dependency is required until Phase 3 is built; Phases 1–2 ship with `NoopProposer` only (the interface is introduced in Phase 3, not before — no premature abstraction).
+- No key, no model slug, no router0 dependency is required until Phase 3 is built; Phases 1–2 ship with `NoopProposer` only (the interface is introduced in Phase 3, not before — no premature abstraction).
