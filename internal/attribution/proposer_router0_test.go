@@ -96,8 +96,12 @@ func TestRouter0_HappyPath(t *testing.T) {
 	if err := json.Unmarshal(gotBody, &req); err != nil {
 		t.Fatal(err)
 	}
-	if req.Model != DefaultProposerModel || len(req.Messages) != 2 || req.Temperature != 0 {
+	if req.Model != DefaultProposerModel || len(req.Messages) != 2 {
 		t.Errorf("request shape wrong: %+v", req.Model)
+	}
+	// Claude 5.x rejects temperature, so the request must not carry it.
+	if strings.Contains(string(gotBody), `"temperature"`) {
+		t.Errorf("request must not send temperature: %s", gotBody)
 	}
 	for _, bad := range []string{"1234", "99.5", "7.25", "61.7", "4242", testKey} {
 		if strings.Contains(string(gotBody), bad) {
