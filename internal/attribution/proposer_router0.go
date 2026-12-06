@@ -69,10 +69,11 @@ type orMessage struct {
 }
 
 type orRequest struct {
-	Model       string      `json:"model"`
-	Messages    []orMessage `json:"messages"`
-	Temperature float64     `json:"temperature"`
-	MaxTokens   int         `json:"max_tokens"`
+	Model    string      `json:"model"`
+	Messages []orMessage `json:"messages"`
+	// No temperature: Claude 5.x models reject it ("`temperature` is
+	// deprecated for this model"), so sending it fails every call.
+	MaxTokens int `json:"max_tokens"`
 }
 
 type orResponse struct {
@@ -110,10 +111,9 @@ func (p *router0Proposer) Propose(ctx context.Context, in ProposeInput) (Propose
 	}
 	system, user := buildProposerPrompt(in, maxRules)
 	body, err := json.Marshal(orRequest{
-		Model:       p.model,
-		Messages:    []orMessage{{Role: "system", Content: system}, {Role: "user", Content: user}},
-		Temperature: 0,
-		MaxTokens:   4000,
+		Model:     p.model,
+		Messages:  []orMessage{{Role: "system", Content: system}, {Role: "user", Content: user}},
+		MaxTokens: 4000,
 	})
 	if err != nil {
 		return ProposeOutput{}, failf("encode request: %v", err)
