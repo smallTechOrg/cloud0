@@ -1,6 +1,7 @@
 import { formatTimestamp } from '@/lib/format';
-import { durationSeconds, formatDuration, relativeTime, severityLabel, severityTone } from '@/lib/incidentsFormat';
-import type { AlertSeverity, Incident } from '@/lib/types';
+import { durationSeconds, formatDuration, relativeTime, severityLabel, severityTone, snoozeCountdown } from '@/lib/incidentsFormat';
+import type { AlertSeverity, Incident, Snooze } from '@/lib/types';
+import SnoozeControl from './SnoozeControl';
 import styles from './IncidentsPanel.module.css';
 
 export function SeverityBadge({ severity }: { severity: AlertSeverity | '' }) {
@@ -15,10 +16,16 @@ export function SeverityBadge({ severity }: { severity: AlertSeverity | '' }) {
 interface Props {
   incident: Incident;
   now: Date;
+  /** The active snooze covering this incident's policy, if any. */
+  snooze?: Snooze;
+  /** Called after a snooze was created from this row. */
+  onSnoozed?: (s: Snooze) => void;
+  /** Open the snooze form initially (tests). */
+  snoozeOpen?: boolean;
 }
 
-/** One open incident. Snoozes are read-only in cloud0: "Snooze in console" links to GCP. */
-export function IncidentRow({ incident, now }: Props) {
+/** One open incident, with "Snooze…" for its policy (written directly to Cloud Monitoring). */
+export function IncidentRow({ incident, now, snooze, onSnoozed, snoozeOpen = false }: Props) {
   const dur = durationSeconds(incident.opened_at, incident.closed_at, now);
   const resource = incident.resource_name || '—';
 
@@ -34,16 +41,18 @@ export function IncidentRow({ incident, now }: Props) {
         <a className={styles.link} href={incident.url} target="_blank" rel="noopener noreferrer" data-testid="incident-link">
           Open in GCP
         </a>
-        <a
-          className={styles.link}
-          href={`https://console.cloud.google.com/monitoring/alerting/snoozes?project=${encodeURIComponent(incident.project)}`}
-          target="_blank"
-          rel="noopener noreferrer"
-          data-testid="incident-snooze"
-          title="Snoozes are read-only in cloud0: create them in Cloud Console."
-        >
-          Snooze in console
-        </a>
+{snooze ? (
+          <span className={styles.snoozedChip} data-testid="incident-snoozed" title={`${snooze.display_name} · until ${snooze.end_time}`}>
+            Snoozed · {snoozeCountdown(snooze, now)}
+          </span>
+        ) : null}
+        <SnoozeControl
+          policyName={incident.policy_name}
+          policyDisplayName={incident.policy_display_name}
+          onSnoozed={onSnoozed}
+          initialOpen={snoozeOpen}
+          testId="incident-snooze"
+        />
       </div>
       <div className={styles.facts}>
         <span data-testid="incident-resource">

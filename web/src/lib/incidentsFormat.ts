@@ -2,13 +2,8 @@
 // an injected clock, snooze requests, CSV/markdown builders).
 
 import { csvField } from './csv';
-import type { AlertHistoryResponse, AlertHistoryRow, AlertSeverity, Incident, PreviewRequest, Snooze, WeekID } from './types';
+import type { AlertHistoryResponse, AlertHistoryRow, AlertSeverity, Snooze, SnoozeCreateRequest, WeekID } from './types';
 
-export const SNOOZE_PRESETS: { label: string; seconds: number }[] = [
-  { label: '1 hour', seconds: 3600 },
-  { label: '4 hours', seconds: 4 * 3600 },
-  { label: '24 hours', seconds: 24 * 3600 },
-];
 export const SNOOZE_MIN_SECONDS = 300;
 export const SNOOZE_MAX_SECONDS = 7 * 24 * 3600;
 
@@ -98,25 +93,42 @@ export function parseCustomHours(text: string): { ok: true; seconds: number } | 
   return { ok: true, seconds };
 }
 
-/** Drawer request that snoozes the policy behind `incident`. */
-export function snoozeRequestForIncident(incident: Incident, seconds: number): PreviewRequest {
-  return {
-    kind: 'snooze',
-    action: 'create',
-    target: '',
-    project: incident.project,
-    params: {
-      project: incident.project,
-      display_name: `cloud0: snooze ${incident.policy_display_name}`.slice(0, 120),
-      policy_names: [incident.policy_name],
-      duration_seconds: seconds,
-    },
+/** The snooze lengths offered on an incident or policy. */
+export const SNOOZE_PRESETS: readonly { label: string; seconds: number }[] = [
+  { label: '1 h', seconds: 3600 },
+  { label: '4 h', seconds: 4 * 3600 },
+  { label: '1 day', seconds: 24 * 3600 },
+  { label: '1 week', seconds: 7 * 24 * 3600 },
+];
+
+/** What a snooze does (and does not) do, shown next to every snooze control. */
+export const SNOOZE_EXPLAIN =
+  'A snooze silences notifications from this policy for the chosen period. It does not close incidents: they close automatically when the condition clears.';
+
+/** What the Snoozes card says about where snoozes are written. */
+export const SNOOZES_DIRECT_TEXT =
+  'Snoozes are written directly to Cloud Monitoring by cloud0 (not through a pull request on the infra repo): they are short-lived. Each create and end is recorded in the change history with who did it.';
+
+export const SNOOZE_REASON_MAX = 500;
+
+/** Body of POST /alerts/snoozes for one policy. */
+export function snoozeCreateBody(policyName: string, policyDisplayName: string, seconds: number, reason: string): SnoozeCreateRequest {
+  const body: SnoozeCreateRequest = {
+    policy_names: [policyName],
+    duration_seconds: seconds,
+    display_name: `cloud0: ${policyDisplayName || policyName.split('/').pop() || 'policy'}`.slice(0, 100),
   };
+  const r = reason.trim();
+  if (r) body.reason = r.slice(0, SNOOZE_REASON_MAX);
+  return body;
 }
 
-/** Drawer request that ends a snooze now. */
-export function endSnoozeRequest(s: Snooze): PreviewRequest {
-  return { kind: 'snooze', action: 'end', target: s.name, project: s.project };
+/** The active snooze covering `policyName`, ending last; undefined when none. */
+export function activeSnoozeFor(policyName: string, snoozes: Snooze[] | undefined): Snooze | undefined {
+  if (!snoozes || !policyName) return undefined;
+  return snoozes
+    .filter((s) => s.state === 'active' && s.policy_names.includes(policyName))
+    .sort((a, b) => b.end_time.localeCompare(a.end_time))[0];
 }
 
 export function snoozeCountdown(s: Snooze, now: Date): string {

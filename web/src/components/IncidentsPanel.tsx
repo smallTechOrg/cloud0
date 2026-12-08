@@ -1,15 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getAlertHistory, getIncidents, getSnoozes, toApiError } from '@/lib/api';
+import { endSnooze, getAlertHistory, getIncidents, getSnoozes, toApiError } from '@/lib/api';
 import { downloadTextFile } from '@/lib/csv';
 import { formatTimestamp } from '@/lib/format';
-import { buildHistoryCsv, buildReviewCsv, buildReviewMarkdown, historyCsvFilename, relativeTime } from '@/lib/incidentsFormat';
-import { SNOOZES_READ_ONLY_TEXT } from '@/lib/alertsFormat';
-import type { AlertHistoryResponse, ApplyResult, Incident, IncidentsResponse, PreviewRequest, ProjectFailure, Snooze, SnoozesResponse, WeekID } from '@/lib/types';
+import { activeSnoozeFor, buildHistoryCsv, buildReviewCsv, buildReviewMarkdown, historyCsvFilename, relativeTime, SNOOZES_DIRECT_TEXT } from '@/lib/incidentsFormat';
+import type { AlertHistoryResponse, IncidentsResponse, ProjectFailure, Snooze, SnoozesResponse, WeekID } from '@/lib/types';
 import { EmptyState } from './EmptyState';
 import { ErrorBanner, bannerFromError, type BannerData } from './ErrorBanner';
 import { HistoryTable } from './HistoryTable';
 import { IncidentRow } from './IncidentRow';
-import PreviewApplyDrawer from './PreviewApplyDrawer';
 import { SnoozeList } from './SnoozeList';
 import styles from './IncidentsPanel.module.css';
 
@@ -45,10 +43,14 @@ export interface ActiveCardProps {
   now: Date;
   onRefresh: () => void;
   onDismiss?: () => void;
+  /** Current snoozes, to mark incidents whose policy is snoozed. */
+  snoozes?: Snooze[];
+  /** Called after a snooze was created from an incident. */
+  onSnoozed?: (s: Snooze) => void;
 }
 
 /** "Active now": currently open incidents or the green "Nothing firing" state. */
-export function ActiveCard({ load, now, onRefresh, onDismiss }: ActiveCardProps) {
+export function ActiveCard({ load, now, onRefresh, onDismiss, snoozes, onSnoozed }: ActiveCardProps) {
   const { data, loading, banner } = load;
   return (
     <section className={styles.card} data-testid="incidents-active" aria-labelledby="inc-active-h">
@@ -84,7 +86,7 @@ export function ActiveCard({ load, now, onRefresh, onDismiss }: ActiveCardProps)
           ) : (
             <ul className={styles.list} data-testid="incident-list">
               {data.incidents.map((i) => (
-                <IncidentRow key={`${i.project}/${i.id}`} incident={i} now={now} />
+                <IncidentRow key={`${i.project}/${i.id}`} incident={i} now={now} snooze={activeSnoozeFor(i.policy_name, snoozes)} onSnoozed={onSnoozed} />
               ))}
             </ul>
           )}
@@ -152,9 +154,12 @@ export interface SnoozesCardProps {
   load: Load<SnoozesResponse>;
   now: Date;
   onDismiss?: () => void;
+  /** "End snooze" on active snoozes; absent = no button. */
+  onEnd?: (s: Snooze) => void;
+  ending?: string | null;
 }
 
-export function SnoozesCard({ load, now, onDismiss }: SnoozesCardProps) {
+export function SnoozesCard({ load, now, onDismiss, onEnd, ending = null }: SnoozesCardProps) {
   const { data, loading, banner } = load;
   return (
     <section className={styles.card} data-testid="incidents-snoozes" aria-labelledby="inc-snooze-h">
@@ -162,13 +167,13 @@ export function SnoozesCard({ load, now, onDismiss }: SnoozesCardProps) {
         <h2 className={styles.title} id="inc-snooze-h">
           Snoozes
         </h2>
-        <span className={styles.muted}>Muted policies do not notify while a snooze is active.</span>
+        <span className={styles.muted}>Snoozed policies do not notify while the snooze is active; incidents still open and close on their own.</span>
       </div>
-      <p className={styles.muted} data-testid="snoozes-read-only">
-        {SNOOZES_READ_ONLY_TEXT}
+      <p className={styles.muted} data-testid="snoozes-direct">
+        {SNOOZES_DIRECT_TEXT}
       </p>
       {banner ? <ErrorBanner banner={banner} onDismiss={onDismiss} /> : null}
-      {data === null ? loading ? <Skeleton label="loading snoozes" /> : null : <SnoozeList snoozes={data.snoozes} now={now} />}
+      {data === null ? loading ? <Skeleton label="loading snoozes" /> : null : <SnoozeList snoozes={data.snoozes} now={now} onEnd={onEnd} ending={ending} />}
     </section>
   );
 }
@@ -186,6 +191,7 @@ export default function IncidentsPanel({ week, refreshToken }: Props) {
   const [snoozes, setSnoozes] = useState<Load<SnoozesResponse>>(EMPTY);
   const [now, setNow] = useState(() => new Date());
   const [copied, setCopied] = useState<string | null>(null);
+  const [ending, setEnding] = useState<string | null>(null);
   const alive = useRef(true);
 
   useEffect(() => {
@@ -244,6 +250,18 @@ export default function IncidentsPanel({ week, refreshToken }: Props) {
     };
   }, [loadActive, loadSnoozes]);
 
+  async function end(s: Snooze) {
+    setEnding(s.name);
+    try {
+      await endSnooze(s);
+      if (alive.current) loadSnoozes();
+    } catch (err) {
+      if (alive.current) setSnoozes((st) => ({ ...st, banner: bannerFromError('snooze-end', 'End snooze', toApiError(err)) }));
+    } finally {
+      if (alive.current) setEnding(null);
+    }
+  }
+
   async function copy(format: 'markdown' | 'csv') {
     if (!history.data) return;
     const text = format === 'markdown' ? buildReviewMarkdown(history.data) : buildReviewCsv(history.data);
@@ -263,6 +281,8 @@ export default function IncidentsPanel({ week, refreshToken }: Props) {
         now={now}
         onRefresh={loadActive}
         onDismiss={() => setActive((s) => ({ ...s, banner: null }))}
+        snoozes={snoozes.data?.snoozes}
+        onSnoozed={() => loadSnoozes()}
       />
       <HistoryCard
         week={week}
@@ -272,7 +292,13 @@ export default function IncidentsPanel({ week, refreshToken }: Props) {
         onExport={() => history.data && downloadTextFile(historyCsvFilename(history.data.week), buildHistoryCsv(history.data))}
         onDismiss={() => setHistory((s) => ({ ...s, banner: null }))}
       />
-      <SnoozesCard load={snoozes} now={now} onDismiss={() => setSnoozes((s) => ({ ...s, banner: null }))} />
+      <SnoozesCard
+        load={snoozes}
+        now={now}
+        onDismiss={() => setSnoozes((s) => ({ ...s, banner: null }))}
+        onEnd={(s) => void end(s)}
+        ending={ending}
+      />
     </div>
   );
 }

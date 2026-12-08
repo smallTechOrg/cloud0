@@ -300,7 +300,12 @@ func (d Deps) handleAlertsStatus(w http.ResponseWriter, r *http.Request) *APIErr
 		"billing_account_configured": d.Config.BillingAccountID != "",
 		"projects":                   nz(slices.Clone(d.Config.Projects)),
 		"writes":                     writes,
-		"generated_at":               d.now().Truncate(time.Second),
+		"snoozes": map[string]any{
+			"mode":       "cloud_monitoring_direct",
+			"configured": d.Alerts != nil && d.Alerts.Snoozes != nil && d.Alerts.SnoozeWritable,
+			"role":       snoozeEditorRole,
+		},
+		"generated_at": d.now().Truncate(time.Second),
 	})
 	return nil
 }

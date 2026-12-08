@@ -6,10 +6,14 @@ import styles from './IncidentsPanel.module.css';
 interface Props {
   snoozes: Snooze[];
   now: Date;
+  /** "End snooze" on active rows; absent = no button. */
+  onEnd?: (s: Snooze) => void;
+  /** Name of the snooze being ended (its button shows "Ending…"). */
+  ending?: string | null;
 }
 
-/** Active and upcoming snoozes, read-only (snoozes are managed in Cloud Console). */
-export function SnoozeList({ snoozes, now }: Props) {
+/** Active and upcoming snoozes; an active one can be ended now. */
+export function SnoozeList({ snoozes, now, onEnd, ending = null }: Props) {
   const list = visibleSnoozes(snoozes);
   if (list.length === 0) {
     return (
@@ -28,6 +32,12 @@ export function SnoozeList({ snoozes, now }: Props) {
               {s.state === 'active' ? 'Active' : 'Scheduled'}
             </span>
             <span className={styles.muted}>{s.project}</span>
+            <span className={styles.spacer} />
+            {onEnd && s.state === 'active' ? (
+              <button type="button" className={styles.btn} data-testid="snooze-end" disabled={ending !== null} onClick={() => onEnd(s)}>
+                {ending === s.name ? 'Ending…' : 'End snooze'}
+              </button>
+            ) : null}
           </div>
           <div className={styles.facts}>
             <span>{snoozeCountdown(s, now)}</span>

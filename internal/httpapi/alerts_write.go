@@ -23,7 +23,8 @@ const (
 
 // registerAlertsWrite wires the preview / apply / adopt endpoints of spec/api.md.
 // Apply never writes to GCP: it opens one pull request on the infra repo.
-// Snoozes and channels are read-only (409 read_only); adopt is retired
+// Snoozes are not changed here (409 read_only): they have their own direct
+// endpoints (alerts_snooze.go). Channels are read-only; adopt is retired
 // (unmanaged policies are "defined in the infra repo").
 func (d Deps) registerAlertsWrite(r *router) {
 	r.handle(http.MethodPost, apiPrefix+"/alerts/preview", d.handleAlertsPreview)

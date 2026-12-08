@@ -814,6 +814,35 @@ func TestRepoFailuresNoHistoryAndRetry(t *testing.T) {
 	}
 }
 
+// Every policy file cloud0 writes gets alert_strategy.auto_close (30 min)
+// unless the draft sets its own, and a rewrite keeps the file's value.
+func TestPolicyFilesCarryAutoClose(t *testing.T) {
+	h := newEngHarness(t)
+	ctx := context.Background()
+	name := engSeedManaged(h)
+	propose := func(t *testing.T) IaCFile {
+		t.Helper()
+		pv, err := h.e.Preview(ctx, PreviewRequest{Kind: TargetPolicy, Action: ActionDisable, Target: name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.e.Apply(ctx, ApplyRequest{PreviewToken: pv.PreviewToken}); err != nil {
+			t.Fatal(err)
+		}
+		return h.lastProposal(t).Files[0]
+	}
+	// New file: the default.
+	if f := propose(t); !strings.Contains(f.Content, `"auto_close": "1800s"`) {
+		t.Fatalf("new file lacks the default auto_close:\n%s", f.Content)
+	}
+	// Rewrite of a file that has one (here set by hand, as a list block): kept.
+	h.iac.files[engPolicyFile] = `{"import":[{"to":"google_monitoring_alert_policy.cloud0_vm_cpu_high","id":"` + name + `"}],` +
+		`"resource":{"google_monitoring_alert_policy":{"cloud0_vm_cpu_high":{"alert_strategy":[{"auto_close":"3600s"}]}}}}`
+	if f := propose(t); f.Action != ActionUpdate || !strings.Contains(f.Content, `"auto_close": "3600s"`) {
+		t.Fatalf("rewrite dropped the file's auto_close:\n%s", f.Content)
+	}
+}
+
 func TestSnoozesAndChannelsAreReadOnly(t *testing.T) {
 	h := newEngHarness(t)
 	ctx := context.Background()

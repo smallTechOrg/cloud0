@@ -3,6 +3,9 @@
   "resource": {
     "google_monitoring_alert_policy": {
       "cloud0_run_401_403_spike": {
+        "alert_strategy": {
+          "auto_close": "1800s"
+        },
         "combiner": "OR",
         "conditions": [
           {

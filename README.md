@@ -297,16 +297,20 @@ All computed at read time from the latest snapshot of the selected week.
 | Tab | Shows |
 |---|---|
 | **Alerts** | Monitoring alert policies, notification channels, uptime checks, templates, coverage and routing; the **Changes** section (cloud0's pull requests on the infra repo and their plan/apply status); the change history. |
-| **Incidents** | Open incidents (severity, link to the console), the selected week's alert history with copy-for-weekly-review and CSV export, and snoozes (read-only). |
+| **Incidents** | Open incidents (severity, link to the console), the selected week's alert history with copy-for-weekly-review and CSV export, and snoozes: **Snooze…** on an incident (1 h / 4 h / 1 day / 1 week, optional reason) and **End snooze** on an active one. |
 | **Budgets** | Billing budgets for the billing account with suggested amounts from your weekly snapshots; managed budgets are created and edited through the same preview flow. |
 
-**cloud0 never writes alerting config to GCP.** Every change (alert policy, uptime check, budget) is proposed as **one pull request** on your Terraform infra repository. That repository's CI plans the pull request and applies it on merge, exactly like a hand-made change. Reads (live policies, incidents, coverage, history, uptime checks, budgets, channels) use cloud0's own read-only service account.
+**cloud0 never writes alerting config to GCP.** Every change (alert policy, uptime check, budget) is proposed as **one pull request** on your Terraform infra repository. That repository's CI plans the pull request and applies it on merge, exactly like a hand-made change. Reads (live policies, incidents, coverage, history, uptime checks, budgets, channels) use cloud0's own service account.
+
+**Exception: snoozes.** A snooze silences an alert policy's notifications for a while; it is short-lived operational state, not config, so cloud0 creates and ends it **directly in Cloud Monitoring** (Incidents tab → **Snooze…** on an incident, or **Snooze…** on a policy in the Alerts tab; **End snooze** in the Snoozes card). It does not close incidents: they close automatically when the condition clears. cloud0's service account (`cloud0-reader`) needs `roles/monitoring.snoozeEditor` on every project in `CLOUD0_GCP_PROJECTS` (granted in the infra repo); without it the action answers with that role in the message. Every create/end is recorded in the change history (`GET /api/v1/history?kind=snooze`) with the signed-in person and the reason.
+
+**Auto-close.** Every alert policy file cloud0 writes gets `alert_strategy.auto_close = "1800s"` unless the template sets its own (Cloud Run error-logged: 7 days); rewriting an existing `cloud0_policy_*.tf.json` keeps the value already in the file.
 
 **Service account (reads).** Keep any key outside the repo; the repo is public.
 
 | Account | Env var | Used for | Roles |
 |---|---|---|---|
-| reader (read-only) | `GOOGLE_APPLICATION_CREDENTIALS` (or ADC) | every `GET`, BigQuery, Monitoring, Logging, Error Reporting, budgets and every preview | `roles/bigquery.jobUser` on `<BIGQUERY_PROJECT>`, `roles/bigquery.dataViewer` on the billing export dataset, and on every project in `CLOUD0_GCP_PROJECTS`: `roles/monitoring.viewer`, `roles/logging.viewer`, `roles/errorreporting.viewer`, `roles/compute.viewer`; `roles/billing.viewer` on the billing account for budgets. |
+| reader (read-only) | `GOOGLE_APPLICATION_CREDENTIALS` (or ADC) | every `GET`, BigQuery, Monitoring, Logging, Error Reporting, budgets and every preview | `roles/bigquery.jobUser` on `<BIGQUERY_PROJECT>`, `roles/bigquery.dataViewer` on the billing export dataset, and on every project in `CLOUD0_GCP_PROJECTS`: `roles/monitoring.viewer`, `roles/logging.viewer`, `roles/errorreporting.viewer`, `roles/compute.viewer`, and `roles/monitoring.snoozeEditor` (the only write: snoozes); `roles/billing.viewer` on the billing account for budgets. |
 
 **Writes: a GitHub App on the infra repo.**
 
@@ -321,7 +325,7 @@ The infra repo's CI must plan pull requests and post the plan as a pull-request 
 
 **Auto-merge.** About every 60 seconds (and right after opening a pull request, and whenever the Alerts tab asks) cloud0 checks its open pull requests (branches `cloud0/…`). When every check on the head commit passed and the latest bot plan comment has no `Error`, and every resource in it is a `cloud0_*` resource of type `google_monitoring_alert_policy`, `google_monitoring_uptime_check_config`, `google_billing_budget` or `google_logging_metric` (so it never touches hand-written resources), cloud0 squash-merges it and deletes the branch. Otherwise the pull request stays open and the Changes section says why (`plan_failed`, `merge_blocked: …`). After a merge it shows whether the apply on the base branch succeeded (`applied` / `apply_failed`). `CLOUD0_IAC_AUTOMERGE=false` leaves every merge to a human. On Cloud Run with CPU throttling the background loop only runs while the service handles requests; opening the Alerts tab refreshes it.
 
-**Read-only in cloud0.** Policies, uptime checks and budgets cloud0 does not manage (no `managed-by=cloud0` label / no `cloud0-` budget name, e.g. the hand-written ones in the infra repo's `alerts.tf`) show "Defined in the infra repo" and cannot be edited, adopted or deleted here. Notification channels (they can hold secrets) and snoozes (short-lived) have no Terraform path in cloud0: manage them in the Cloud Console.
+**Read-only in cloud0.** Policies, uptime checks and budgets cloud0 does not manage (no `managed-by=cloud0` label / no `cloud0-` budget name, e.g. the hand-written ones in the infra repo's `alerts.tf`) show "Defined in the infra repo" and cannot be edited, adopted or deleted here. Notification channels (they can hold secrets) have no Terraform path in cloud0: manage them in the Cloud Console. Snoozes have no Terraform path either; cloud0 writes them directly (above).
 
 Enable the APIs once (replace the placeholders):
 

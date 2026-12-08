@@ -24,11 +24,13 @@ import (
 	"google.golang.org/api/option"
 )
 
-// buildAlerts wires the /alerts and /budgets endpoints. Every GCP call is a
-// read with the service's own credentials (ADC). cloud0 never writes alerting
-// config to GCP: Apply opens a pull request on the Terraform infra repo through
-// a GitHub App (CLOUD0_IAC_REPO, CLOUD0_GITHUB_APP_*), and a background tracker
-// auto-merges the safe ones. A client that cannot be built is logged and
+// buildAlerts wires the /alerts and /budgets endpoints. GCP calls use the
+// service's own credentials (ADC). cloud0 never writes alerting config to GCP:
+// Apply opens a pull request on the Terraform infra repo through a GitHub App
+// (CLOUD0_IAC_REPO, CLOUD0_GITHUB_APP_*), and a background tracker auto-merges
+// the safe ones. Snoozes are the one exception: short-lived operational state
+// that cloud0 creates and ends directly in Cloud Monitoring (the service
+// account needs roles/monitoring.snoozeEditor). A client that cannot be built is logged and
 // leaves its endpoints answering with the classified error; the server always
 // starts.
 func buildAlerts(ctx context.Context, cfg config.Config, st *store.Store, logger *slog.Logger, onClose func(func())) *httpapi.AlertsDeps {
@@ -50,7 +52,11 @@ func buildAlerts(ctx context.Context, cfg config.Config, st *store.Store, logger
 	if err != nil {
 		return fail("uptime_client", err)
 	}
-	snoozes, err := monclient.NewSnoozeClient(ctx, creds)
+	// The only writer: an explicit option makes the snooze client write with
+	// ADC (an empty Writer means "writes disabled").
+	snoozes, err := monclient.NewSnoozeClient(ctx, monclient.Creds{
+		Writer: []option.ClientOption{option.WithScopes("https://www.googleapis.com/auth/monitoring")},
+	})
 	if err != nil {
 		return fail("snooze_client", err)
 	}
@@ -87,7 +93,7 @@ func buildAlerts(ctx context.Context, cfg config.Config, st *store.Store, logger
 	engine := alerting.NewEngine(engDeps)
 
 	deps := &httpapi.AlertsDeps{
-		Writable: repo != nil, Builder: builder, Policies: policies, Channels: channels, Uptime: uptime,
+		Writable: repo != nil, SnoozeWritable: true, Builder: builder, Policies: policies, Channels: channels, Uptime: uptime,
 		Incidents: incidents, Snoozes: snoozes, Budgets: bc, Engine: engine, Router: router,
 		History: alerting.NewHistoryProvider(incidents, cfg.Projects, func(week string) (time.Time, time.Time, error) {
 			w, err := isoweek.Parse(week)
@@ -108,7 +114,7 @@ func buildAlerts(ctx context.Context, cfg config.Config, st *store.Store, logger
 		deps.Coverage = alerting.NewCoverageProvider(inv)
 		onClose(func() { _ = inv.Close() })
 	}
-	logger.Info("alerts.ready", slog.Bool("writable", repo != nil), slog.String("writes", "iac_pull_request"))
+	logger.Info("alerts.ready", slog.Bool("writable", repo != nil), slog.String("writes", "iac_pull_request"), slog.String("snooze_writes", "cloud_monitoring_direct"))
 	return deps
 }
 

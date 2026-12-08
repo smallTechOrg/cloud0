@@ -132,7 +132,7 @@ settings (singleton rows)
 - **Tests:** every test opens its own temp SQLite file, runs `migrate up`, and deletes the file on cleanup — never the dev DB.
 
 ### change_history (migration 0004)
-Append-only audit log of every GCP write cloud0 performs through the Alerts feature (policies, uptime checks, channels, budgets, snoozes) and of local alert configuration (`routing`).
+Append-only audit log of every alerting change cloud0 makes (pull requests for policies, uptime checks and budgets; direct Cloud Monitoring writes for snoozes, with the signed-in person's email as `actor` and the reason in `after_json`) and of local alert configuration (`routing`).
 
 | Column | Type | Notes |
 |---|---|---|

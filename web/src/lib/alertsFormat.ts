@@ -54,9 +54,6 @@ export const READ_ONLY_INFRA = 'Defined in the infra repo';
 export const CHANNELS_READ_ONLY_TEXT =
   'Notification channels are read-only in cloud0: they can carry secrets that must not enter the infra repo. Create them in Cloud Console → Monitoring → Notification channels.';
 
-export const SNOOZES_READ_ONLY_TEXT =
-  'Snoozes are read-only in cloud0: they are short-lived and have no place in the infra repo. Create or end them in Cloud Console → Monitoring → Alerting → Snoozes.';
-
 /** One line explaining how writes work, for the status strip and drawers. */
 export function writesText(status: AlertsStatus | null): string {
   if (status === null) return '';

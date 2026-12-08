@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { READ_ONLY_INFRA, conditionText, filterPolicies, policyConsoleUrl, type PolicyFilter } from '@/lib/alertsFormat';
 import { formatTimestamp } from '@/lib/format';
 import type { PolicyView, PreviewRequest } from '@/lib/types';
+import SnoozeControl from './SnoozeControl';
 import { SeverityChip } from './TemplateCard';
 import styles from './AlertsPanel.module.css';
 
@@ -108,6 +109,7 @@ function PolicyRow({ p, onPreview }: { p: PolicyView; onPreview: (req: PreviewRe
         <a className={styles.linkA} href={policyConsoleUrl(p)} target="_blank" rel="noreferrer">
           Console
         </a>
+        <SnoozeControl policyName={p.name} policyDisplayName={p.display_name} testId={`policy-snooze-${p.name}`} />
         {p.managed ? (
           <>
             <button

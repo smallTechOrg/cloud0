@@ -26,6 +26,9 @@ import type {
   RoutingResponse,
   RoutingUpdate,
   SnoozesResponse,
+  Snooze,
+  SnoozeCreateRequest,
+  SnoozeWriteResponse,
   TemplatesResponse,
   UptimeChecksResponse,
   Annotation,
@@ -300,6 +303,24 @@ export function getUptimeChecks(): Promise<UptimeChecksResponse> {
 
 export function getSnoozes(): Promise<SnoozesResponse> {
   return request<SnoozesResponse>('/alerts/snoozes');
+}
+
+/** Creates a snooze directly in Cloud Monitoring (the one alerting write that is not a pull request). */
+export function createSnooze(body: SnoozeCreateRequest): Promise<SnoozeWriteResponse> {
+  return request<SnoozeWriteResponse>('/alerts/snoozes', jsonInit('POST', body));
+}
+
+/** Ends an active snooze now. */
+export function endSnooze(s: Pick<Snooze, 'name'>, reason = ''): Promise<SnoozeWriteResponse> {
+  return request<SnoozeWriteResponse>(endSnoozePath(s.name), jsonInit('POST', reason.trim() ? { reason: reason.trim() } : {}));
+}
+
+/** `projects/p/snoozes/id` → `/alerts/snoozes/p/id/end`. */
+export function endSnoozePath(name: string): string {
+  const parts = name.split('/');
+  const project = parts[1] ?? '';
+  const id = parts[3] ?? '';
+  return `/alerts/snoozes/${encodeURIComponent(project)}/${encodeURIComponent(id)}/end`;
 }
 
 export function getIncidents(state: 'open' | 'closed' | 'all' = 'open', project?: string): Promise<IncidentsResponse> {
