@@ -637,6 +637,8 @@ export interface AlertsStatus {
   projects: string[];
   /** Absent on older servers. */
   writes?: AlertsWrites;
+  /** Snoozes are written directly to Cloud Monitoring. Absent on older servers. */
+  snoozes?: { mode: 'cloud_monitoring_direct'; configured: boolean; role: string };
   generated_at: Timestamp;
 }
 
@@ -817,6 +819,25 @@ export interface Snooze {
 export interface SnoozesResponse {
   snoozes: Snooze[];
   generated_at: Timestamp;
+}
+
+/** Body of POST /alerts/snoozes: written directly to Cloud Monitoring (not a pull request). */
+export interface SnoozeCreateRequest {
+  policy_names: string[];
+  /** 300 … 2592000 (5 minutes to 30 days). */
+  duration_seconds: number;
+  /** Optional, ≤ 100 characters; the server defaults it. */
+  display_name?: string;
+  /** Optional, ≤ 500 characters; recorded in the change history only. */
+  reason?: string;
+}
+
+/** Answer of the snooze create / end endpoints. */
+export interface SnoozeWriteResponse {
+  snooze: Snooze;
+  /** 0 when the change history could not be written (see warnings). */
+  change_history_id: number;
+  warnings: string[];
 }
 
 export interface SnoozeDraft {

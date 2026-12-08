@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 // Incidents tab against the live binary (real Monitoring alerts API). Read-only:
-// no Apply / Snooze preview is ever submitted.
+// no Apply is submitted and no snooze is created or ended (Snooze… is only checked to be there).
 const SMOKE_WEEK = process.env.CLOUD0_SMOKE_WEEK ?? '2026-W42';
 
 test.setTimeout(120_000);

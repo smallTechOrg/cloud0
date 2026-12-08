@@ -3,6 +3,9 @@
   "resource": {
     "google_monitoring_alert_policy": {
       "cloud0_lb_5xx_burst": {
+        "alert_strategy": {
+          "auto_close": "1800s"
+        },
         "combiner": "OR",
         "conditions": [
           {

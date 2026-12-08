@@ -3,6 +3,9 @@
   "resource": {
     "google_monitoring_alert_policy": {
       "cloud0_run_5xx_rate": {
+        "alert_strategy": {
+          "auto_close": "1800s"
+        },
         "combiner": "AND",
         "conditions": [
           {

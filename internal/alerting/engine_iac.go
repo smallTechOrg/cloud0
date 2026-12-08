@@ -12,9 +12,9 @@ import (
 	"github.com/smallTechOrg/cloud0/internal/iac/tfconv"
 )
 
-// Read-only explanations (409 read_only). cloud0 never writes these to GCP.
+// Explanations of the kinds preview/apply refuses (409 read_only).
 const (
-	ReadOnlySnoozes  = "Snoozes are read-only in cloud0: they are short-lived and have no place in the infra repo. Create or end a snooze in Cloud Console → Monitoring → Alerting → Snoozes."
+	ReadOnlySnoozes  = "Snoozes do not go through preview/apply: they are short-lived and have no place in the infra repo. cloud0 writes them directly to Cloud Monitoring: use POST /api/v1/alerts/snoozes and POST /api/v1/alerts/snoozes/{project}/{id}/end (the Snooze action on an incident or policy)."
 	ReadOnlyChannels = "Notification channels are read-only in cloud0: they can carry secrets (webhook URLs, tokens) that must never enter the infra repo. Create them in Cloud Console → Monitoring → Notification channels, or as google_monitoring_notification_channel in the infra repo with the secret from Secret Manager."
 )
 
@@ -101,6 +101,11 @@ func (e *engine) iacFiles(ctx context.Context, p *engPending) ([]IaCFile, error)
 		opts.Project = p.project
 		if opts.UptimeRefs, err = e.uptimeRefs(ctx, p.project, dir, p.desired); err != nil {
 			return nil, err
+		}
+		if found {
+			// A draft without its own auto_close keeps the file's (which may
+			// have been set by hand); a new file gets tfconv.DefaultAutoClose.
+			opts.AutoClose = tfconv.ExistingAutoClose(existing, key)
 		}
 		content, err = tfconv.AlertPolicy(key, p.desired, opts)
 	case TargetUptimeCheck:

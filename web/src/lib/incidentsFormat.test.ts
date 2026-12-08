@@ -5,13 +5,13 @@ import {
   buildReviewCsv,
   buildReviewMarkdown,
   durationSeconds,
-  endSnoozeRequest,
+  activeSnoozeFor,
   formatDuration,
   parseCustomHours,
   relativeTime,
   reviewEntries,
   snoozeCountdown,
-  snoozeRequestForIncident,
+  snoozeCreateBody,
   sortHistoryRows,
   visibleSnoozes,
   worstSeverity,
@@ -83,15 +83,27 @@ describe('parseCustomHours', () => {
 });
 
 describe('snooze requests', () => {
-  it('builds a create request for the incident policy', () => {
+  it('builds a create body for the incident policy', () => {
     const inc = incidentsFixture.incidents[0] as Incident;
-    const req = snoozeRequestForIncident(inc, 3600);
-    expect(req).toMatchObject({ kind: 'snooze', action: 'create', target: '', project: 'proj-a' });
-    expect(req.params).toMatchObject({ policy_names: [inc.policy_name], duration_seconds: 3600, project: 'proj-a' });
+    expect(snoozeCreateBody(inc.policy_name, inc.policy_display_name, 3600, '  deploy  ')).toEqual({
+      policy_names: [inc.policy_name],
+      duration_seconds: 3600,
+      display_name: `cloud0: ${inc.policy_display_name}`,
+      reason: 'deploy',
+    });
+    const noReason = snoozeCreateBody(inc.policy_name, 'x'.repeat(200), 300, ' ');
+    expect(noReason.reason).toBeUndefined();
+    expect(noReason.display_name!.length).toBe(100);
   });
-  it('builds an end request and countdown', () => {
+  it('finds the active snooze of a policy', () => {
     const s = snoozesFixture.snoozes[0]!;
-    expect(endSnoozeRequest(s)).toEqual({ kind: 'snooze', action: 'end', target: s.name, project: s.project });
+    const pol = s.policy_names[0]!;
+    expect(activeSnoozeFor(pol, snoozesFixture.snoozes)?.name).toBe(s.name);
+    expect(activeSnoozeFor(pol, [{ ...s, state: 'expired' }])).toBeUndefined();
+    expect(activeSnoozeFor('projects/p/alertPolicies/none', snoozesFixture.snoozes)).toBeUndefined();
+  });
+  it('builds a countdown', () => {
+    const s = snoozesFixture.snoozes[0]!;
     expect(snoozeCountdown(s, NOW)).toBe('ends in 1 h');
     expect(snoozeCountdown({ ...s, state: 'scheduled', start_time: '2026-10-27T10:00:00Z' }, NOW)).toBe('starts in 1 h');
   });

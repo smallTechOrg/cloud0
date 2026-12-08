@@ -56,7 +56,16 @@ type Options struct {
 	// cloud0-managed check: a quoted occurrence of the id in a policy filter
 	// becomes a reference to that resource's uptime_check_id.
 	UptimeRefs map[string]string
+	// AutoClose is the alert_strategy.auto_close an alert policy gets when
+	// its REST body sets none (e.g. the value of the file being rewritten);
+	// "" means DefaultAutoClose.
+	AutoClose string
 }
+
+// DefaultAutoClose is the auto_close of every alert policy cloud0 writes to
+// the infra repo whose draft sets none: an incident whose condition stops
+// reporting data closes after 30 minutes instead of staying open for days.
+const DefaultAutoClose = "1800s"
 
 // Key returns a stable, filename- and identifier-safe slug of the non-empty
 // parts joined by "_".
@@ -150,10 +159,58 @@ func AlertPolicy(key string, rest json.RawMessage, o Options) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("tfconv: alert policy: %w", err)
 	}
+	withAutoClose(attrs, o.AutoClose)
 	if o.Project != "" {
 		attrs["project"] = escape(o.Project)
 	}
 	return render(TypePolicy, key, attrs, o.ImportID)
+}
+
+// withAutoClose sets alert_strategy.auto_close when the body has none.
+func withAutoClose(attrs map[string]any, fallback string) {
+	if fallback == "" {
+		fallback = DefaultAutoClose
+	}
+	as, _ := attrs["alert_strategy"].(map[string]any)
+	if as == nil {
+		as = map[string]any{}
+	}
+	if v, _ := as["auto_close"].(string); v != "" {
+		return
+	}
+	as["auto_close"] = escape(fallback)
+	attrs["alert_strategy"] = as
+}
+
+// ExistingAutoClose returns alert_strategy.auto_close of the alert policy
+// resource at address in a .tf.json file cloud0 (or a person) wrote, so a
+// rewrite keeps it; "" when there is none. alert_strategy may be an object
+// or a one-element list (both are valid Terraform JSON).
+func ExistingAutoClose(content []byte, key string) string {
+	var f struct {
+		Resource map[string]map[string]map[string]json.RawMessage `json:"resource"`
+	}
+	if json.Unmarshal(content, &f) != nil {
+		return ""
+	}
+	raw := f.Resource[TypePolicy][ResourceName(key)]["alert_strategy"]
+	var obj struct {
+		AutoClose string `json:"auto_close"`
+	}
+	if json.Unmarshal(raw, &obj) == nil && obj.AutoClose != "" {
+		return obj.AutoClose
+	}
+	var list []struct {
+		AutoClose string `json:"auto_close"`
+	}
+	if json.Unmarshal(raw, &list) == nil {
+		for _, o := range list {
+			if o.AutoClose != "" {
+				return o.AutoClose
+			}
+		}
+	}
+	return ""
 }
 
 // UptimeCheck converts an UptimeCheckConfig REST body.

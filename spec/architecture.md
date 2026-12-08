@@ -236,7 +236,7 @@ All variables are read by `internal/config`. `.env.example` lists exactly this t
 | `CLOUD0_CURRENCY` | no | `INR` | 3-letter ISO 4217 code (validated `^[A-Z]{3}$`, upper-cased) of the billing export's `currency` column. Display only: labels every money value in the UI/CSV; no conversion. |
 | `CLOUD0_COST_COLUMNS` | no | unset → dynamic | Cost-table service columns (`costtable.ParseLayout`). Unset: one column per `service.description` with non-zero net or gross in the range, ordered by range net desc. Set: `;`-separated `[key:]Label[=Service|Service…]`, pinned in order; unlisted services with non-zero net become extra columns sorted by label. |
 | `CLOUD0_VENDOR_COLUMNS` | no | unset | Vendor stub columns after `% change`: `;`-separated `id:Label`, keys `stub:<id>`. `groq` also enables the Groq rows of the Limits tab. |
-| `CLOUD0_IAC_REPO` | no | unset | `owner/repo` of the Terraform infra repo; alert changes are pull requests there (cloud0 never writes alerting config to GCP). |
+| `CLOUD0_IAC_REPO` | no | unset | `owner/repo` of the Terraform infra repo; alert changes are pull requests there (cloud0 never writes alerting config to GCP; the one exception is snoozes, short-lived operational state written directly to Cloud Monitoring with cloud0's own credentials, which need `roles/monitoring.snoozeEditor`). |
 | `CLOUD0_GITHUB_APP_ID` / `CLOUD0_GITHUB_APP_INSTALLATION_ID` | no | unset | The GitHub App (positive integers) cloud0 uses on that repo. |
 | `CLOUD0_GITHUB_APP_KEY_FILE` | no | unset | Path to the App's PEM private key. Secret location: `Redacted()` reports set/unset. Any of the four unset = alert writes disabled (`IaCMissing()` names them). |
 | `CLOUD0_IAC_BRANCH` | no | `main` | Base branch of the infra repo. |

@@ -485,15 +485,17 @@ Go types: `internal/alerting/types.go` (JSON tags are the wire format); TS types
 
 ### Credentials, writes and error codes
 - **Writes go through the infra repo (amended 2026-12-01).** cloud0 NEVER writes alerting config to GCP. `apply` turns a preview into ONE pull request on the Terraform infra repository (`CLOUD0_IAC_REPO`, through a GitHub App: `CLOUD0_GITHUB_APP_ID`, `CLOUD0_GITHUB_APP_INSTALLATION_ID`, `CLOUD0_GITHUB_APP_KEY_FILE`; base branch `CLOUD0_IAC_BRANCH`, default `main`; project root `CLOUD0_IAC_DIR`, default `gcp/{project}`). The infra repo's CI plans it and applies it on merge; cloud0 auto-merges its own pull requests when the plan is safe (`CLOUD0_IAC_AUTOMERGE`, default true; see `GET /alerts/changes`). The former write service account (`CLOUD0_ALERTS_CREDENTIALS`) is retired.
+- **Exception: snoozes (amended 2026-12-09, SMA-173).** A snooze is short-lived operational state, not configuration, so it never becomes a pull request: `POST /alerts/snoozes` and `POST /alerts/snoozes/{project}/{id}/end` (below) write it directly to Cloud Monitoring with cloud0's own credentials (ADC = `cloud0-reader`, which needs `roles/monitoring.snoozeEditor` on every project in `CLOUD0_GCP_PROJECTS`). Policies, uptime checks, budgets and channels are unchanged. Every snooze create/end is recorded in `change_history` (kind `snooze`) with the signed-in person as `actor`.
+- Every policy file cloud0 writes to the infra repo has `alert_strategy.auto_close` (`"1800s"` unless the draft sets its own; a rewrite of an existing `cloud0_policy_*.tf.json` keeps the file's value).
 - **Reader** credentials (`cloud0-reader` / ADC) serve every `GET` below (budgets included: `roles/billing.viewer` on the billing account) and every `preview`.
 - When any of the four GitHub variables is unset, `apply` returns `503 alerts_not_configured` with the hint `cloud0 never writes alerting config to GCP: it opens pull requests on the Terraform infra repo. Set <missing variables> (a GitHub App installed on that repo) and restart — see README → Alerts setup.` Previews keep working.
-- **Read-only in cloud0** (`409 read_only`): `snooze` and `channel` previews (no Terraform path: snoozes are short-lived, channels can hold secrets), any update/delete/enable/disable of an object cloud0 does not manage (policy or uptime check without `managed-by=cloud0`, budget not named `cloud0-…`: "defined in the infra repo"), and `POST /alerts/adopt/preview` (retired).
+- **Read-only in cloud0** (`409 read_only`): `snooze` and `channel` previews (no Terraform path: snoozes are short-lived and use the direct snooze endpoints instead; channels can hold secrets), any update/delete/enable/disable of an object cloud0 does not manage (policy or uptime check without `managed-by=cloud0`, budget not named `cloud0-…`: "defined in the infra repo"), and `POST /alerts/adopt/preview` (retired).
 
 | HTTP | `code` | When |
 |---|---|---|
 | 400 | `invalid_params` | template params out of range / unknown template / bad draft / bad routing; `message` names the key |
 | 400 | `confirm_required` | `apply` of a `delete` action without `"confirm_delete": true` |
-| 403 | `permission_denied` | GCP 403 on a read (`hint`: `Grant roles/monitoring.viewer to the cloud0 service account on proj-a`, `roles/billing.viewer` on the billing account for budgets), or GitHub 401/403/404 on the infra repo (`hint`: install the GitHub App on the repo with Contents and Pull requests read & write, Checks and Commit statuses read) |
+| 403 | `permission_denied` | GCP 403 on a snooze write (message and `hint` name `roles/monitoring.snoozeEditor` on the project), GCP 403 on a read (`hint`: `Grant roles/monitoring.viewer to the cloud0 service account on proj-a`, `roles/billing.viewer` on the billing account for budgets), or GitHub 401/403/404 on the infra repo (`hint`: install the GitHub App on the repo with Contents and Pull requests read & write, Checks and Commit statuses read) |
 | 404 | `not_found` | unknown policy/check/budget/snooze/channel, unknown template id in a path |
 | 409 | `read_only` | see "Read-only in cloud0" above; nothing is proposed |
 | 409 | `preview_stale` | unknown/expired token (TTL 10 min), or the live resource changed since the preview (re-read hash differs); hint `Run preview again and review the new diff.` Nothing is applied. |
@@ -544,7 +546,7 @@ Body = `PreviewRequest`:
 - `policy`: create from a template needs `project`, `template_id`, `params` (`TemplateParams`, omitted keys = defaults). `update` of a managed policy: `target` = policy name + `params` (template taken from its label). `update` of an unmanaged policy: `target` + `desired` (raw AlertPolicy REST JSON; cloud0 never templates it). `delete|enable|disable`: `target` only. Channels on a templated policy = `params.channel_override` else the routing for the effective severity (§Routing) resolved to the policy's project; none resolvable → warning `No notification channel resolved for severity ERROR in proj-a: the policy would notify nobody.`
 - `uptime_check`: `create` (`project`, `params` = `UptimeDraft`), `update` (`target`, `params`), `delete` (`target`). Unmanaged checks are read-only (`409 read_only`).
 - `budget`: `create` / `update` (`target` = budget name) with `params` = `BudgetDraft`, `delete` (`target`). Channels = `channel_override` else routing for `severity` (default `ERROR`), `default_iam_recipients` default true; thresholds default `[{50,current_spend},{80,current_spend},{100,current_spend},{100,forecasted_spend}]`.
-- `snooze` and `channel`: `409 read_only` (the kinds and actions stay valid input so the answer explains itself).
+- `snooze` and `channel`: `409 read_only` (the kinds and actions stay valid input so the answer explains itself; the snooze message points at `POST /alerts/snoozes`).
 - Unmanaged `policy` / `uptime_check` / `budget` targets: `409 read_only` for every action. A managed policy may also be updated with `desired` (raw REST JSON) if it keeps its `managed-by`, `cloud0-template` and `cloud0-instance` labels (they name its file). Managed uptime checks and budgets cannot be renamed (the display name names the file): `400 invalid_params`.
 - Exactly one of `params`/`desired` per request; both → `400 invalid_params`.
 
@@ -625,7 +627,21 @@ Frozen defaults (`defaults`, `severity`, metric basis) — builders and UI follo
 `GET /api/v1/alerts/uptime-checks` → `{"checks": [{"name": "projects/proj-a/uptimeCheckConfigs/abc", "project": "proj-a", "display_name": "api health", "host": "api.example.com", "path": "/health", "port": 443, "use_ssl": true, "period_seconds": 60, "timeout_seconds": 10, "content_match": "", "managed": false, "raw_json": {…}}], "generated_at": "…"}`. Create/update/delete: preview/apply `kind: "uptime_check"`, `params` = `UptimeDraft` `{project, display_name, host, path, port, use_ssl, period_seconds (60|300|600|900), timeout_seconds (1–60), content_match}` (validated; `host` hostname only, no scheme). Created checks get userLabel `managed-by=cloud0`.
 
 ### `GET /api/v1/alerts/snoozes`
-200: `{"snoozes": [{"name": "projects/proj-a/snoozes/s1", "project": "proj-a", "display_name": "deploy window", "policy_names": ["projects/proj-a/alertPolicies/333"], "start_time": "…", "end_time": "…", "state": "active"}], "generated_at": "…"}` (`state` `active|scheduled|expired`; newest first). Create/end via preview/apply `kind: "snooze"` (`SnoozeDraft`: `duration_seconds` 300..2592000, `policy_names` non-empty and in the project).
+200: `{"snoozes": [{"name": "projects/proj-a/snoozes/s1", "project": "proj-a", "display_name": "deploy window", "policy_names": ["projects/proj-a/alertPolicies/333"], "start_time": "…", "end_time": "…", "state": "active"}], "generated_at": "…"}` (`state` `active|scheduled|expired`; newest first). Create/end with the two endpoints below (not preview/apply).
+
+### `POST /api/v1/alerts/snoozes` (amended 2026-12-09, SMA-173)
+Creates a snooze directly in Cloud Monitoring (no pull request). Editor role (like every alerts write). Body (JSON, unknown fields rejected): `{"policy_names": ["projects/proj-a/alertPolicies/333"], "duration_seconds": 3600, "display_name": "cloud0: VM CPU high", "reason": "deploy in progress"}`.
+- `policy_names`: 1–16 full policy names, all in ONE project of `CLOUD0_GCP_PROJECTS` (duplicates dropped); otherwise `400 invalid_params`.
+- `duration_seconds`: 300..2592000 (5 minutes to 30 days); the snooze starts now.
+- `display_name`: optional, ≤ 100 characters, default `Snoozed from cloud0`.
+- `reason`: optional, ≤ 500 characters; stored only in the change history (Cloud Monitoring snoozes have no description).
+
+200: `{"snooze": {Snooze}, "change_history_id": 41, "warnings": []}`. The change history row is `{"kind": "snooze", "action": "create", "target": "<snooze name>", "actor": "<signed-in email, else name, else subject, else unknown>", "after": {"snooze": {…}, "policy_names": […], "duration_seconds": 3600, "reason": "…", "via": "cloud_monitoring_direct"}}`; when it cannot be written the snooze still stands, `change_history_id` is 0 and `warnings` says so. Each write also logs one structured line (`alerts.snooze.created` / `…create_failed`: actor, project, policies, duration, reason). Errors: `400 invalid_params`/`invalid_request`, `401 unauthorized` (signed out), `403 forbidden` (viewer), `403 permission_denied` (the service account lacks `roles/monitoring.snoozeEditor`; message and hint name it), `503 alerts_not_configured` (snooze writes not wired on this server), `502 upstream_error`.
+
+### `POST /api/v1/alerts/snoozes/{project}/{id}/end`
+Ends an active snooze now (Monitoring has no delete: the end time is set to now, or the snooze is cancelled when it is younger than a minute). Optional body `{"reason": "…"}` (≤ 500 characters); an empty body is fine. `{project}` must be configured (`404 not_found` otherwise); `{id}` is `[A-Za-z0-9_-]{1,128}`. An already expired or not yet started snooze → `400 invalid_params`. 200: same shape as create; change history `action: "end"`.
+
+`GET /alerts/status` also returns `"snoozes": {"mode": "cloud_monitoring_direct", "configured": true, "role": "roles/monitoring.snoozeEditor"}`.
 
 ### `GET /api/v1/alerts/incidents`
 Query: `state` = `open` (default) | `closed` | `all`; `project`. 200:
@@ -679,7 +695,7 @@ Alerts whose `opened_at` is in the ISO week (Mon 00:00Z..next Mon), grouped by p
 **Retired (2026-12-01).** Body as before (`{"shape": "…", "target": "…"}`, unknown fields → `400 invalid_request`); the answer is always `409 read_only`: policies and budgets cloud0 does not manage are defined in the infra repo (or by hand) and are changed there. `adopt_shape` is still reported on policies and budgets for information.
 
 ### `GET /api/v1/history`
-Query: `kind` (`policy|uptime_check|budget|snooze|channel|routing`, optional), `limit` (default 50, max 500). 200: `{"entries": [{"id": 12, "at": "…", "actor": "local-user", "kind": "policy", "action": "create", "target": "projects/proj-a/alertPolicies/333", "before": null, "after": {…}, "preview_hash": "…"}], "limit": 50}`; newest first; payloads redacted of credential-like keys; invalid kind or limit → `400 invalid_request`. No write endpoints (append-only).
+Query: `kind` (`policy|uptime_check|budget|snooze|channel|routing|attribution|labels`, optional), `limit` (default 50, max 500). 200: `{"entries": [{"id": 12, "at": "…", "actor": "local-user", "kind": "policy", "action": "create", "target": "projects/proj-a/alertPolicies/333", "before": null, "after": {…}, "preview_hash": "…"}], "limit": 50}`; newest first; payloads redacted of credential-like keys; invalid kind or limit → `400 invalid_request`. No write endpoints (append-only).
 
 ## Attribution additions (FROZEN 2026-10-27)
 

@@ -12,7 +12,7 @@ const empty = { data: null, loading: false, banner: null };
 const banner: BannerData = { key: 'incidents', context: 'Incidents', code: 'permission_denied', message: 'GCP 403', hint: 'Grant roles/monitoring.viewer to the cloud0-reader service account on proj-a' };
 
 describe('ActiveCard', () => {
-  it('renders an open incident with badge text, resource, times, link and a console snooze link', () => {
+  it('renders an open incident with badge text, resource, times, link and a snooze action', () => {
     const html = renderToStaticMarkup(createElement(ActiveCard, { load: { ...empty, data: incidentsFixture }, now: NOW, onRefresh: noop }));
     expect(html).toContain('Active now');
     expect(html).toContain('cloud0: VM CPU high');
@@ -23,7 +23,9 @@ describe('ActiveCard', () => {
     expect(html).toContain('Open for 1 h 20 min');
     expect(html).toContain('href="https://console.cloud.google.com/monitoring/alerting/alerts/0abc?project=proj-a"');
     expect(html).toContain('rel="noopener noreferrer"');
-    expect(html).toContain('Snooze in console');
+    expect(html).toContain('data-testid="incident-snooze"');
+    expect(html).toContain('Snooze…');
+    expect(html).not.toContain('Snooze in console');
     expect(html).not.toContain('Nothing firing');
   });
 
@@ -58,12 +60,28 @@ describe('ActiveCard', () => {
   });
 });
 
-describe('IncidentRow snooze (read-only)', () => {
-  it('links to the console instead of creating a snooze', () => {
-    const html = renderToStaticMarkup(createElement(IncidentRow, { incident: incidentsFixture.incidents[0]!, now: NOW }));
-    expect(html).toContain('Snooze in console');
-    expect(html).toContain('monitoring/alerting/snoozes?project=proj-a');
-    expect(html).not.toContain('Preview snooze');
+describe('IncidentRow snooze', () => {
+  const inc = incidentsFixture.incidents[0]!;
+  it('offers Snooze… for the policy, not a console link', () => {
+    const html = renderToStaticMarkup(createElement(IncidentRow, { incident: inc, now: NOW }));
+    expect(html).toContain('Snooze…');
+    expect(html).not.toContain('monitoring/alerting/snoozes');
+    expect(html).not.toContain('read-only');
+    expect(html).not.toContain('incident-snoozed');
+  });
+  it('opens the form with presets, reason and the explanation', () => {
+    const html = renderToStaticMarkup(createElement(IncidentRow, { incident: inc, now: NOW, snoozeOpen: true }));
+    for (const label of ['>1 h<', '>4 h<', '>1 day<', '>1 week<', 'Reason (optional)', 'snooze-submit']) expect(html).toContain(label);
+    expect(html).toContain('close automatically when the condition clears');
+  });
+  it('marks an incident whose policy is snoozed', () => {
+    const html = renderToStaticMarkup(createElement(IncidentRow, { incident: inc, now: NOW, snooze: snoozesFixture.snoozes[0]! }));
+    expect(html).toContain('data-testid="incident-snoozed"');
+    expect(html).toContain('Snoozed · ends in 1 h');
+  });
+  it('ActiveCard passes the matching snooze to the row', () => {
+    const html = renderToStaticMarkup(createElement(ActiveCard, { load: { ...empty, data: incidentsFixture }, now: NOW, onRefresh: noop, snoozes: snoozesFixture.snoozes }));
+    expect(html).toContain('Snoozed · ends in 1 h');
   });
 });
 
@@ -92,12 +110,25 @@ describe('HistoryCard', () => {
 });
 
 describe('SnoozesCard', () => {
-  it('lists active snoozes read-only with a pointer to the console', () => {
-    const html = renderToStaticMarkup(createElement(SnoozesCard, { load: { ...empty, data: snoozesFixture }, now: NOW }));
+  it('lists active snoozes with End snooze and says snoozes are written directly', () => {
+    const html = renderToStaticMarkup(createElement(SnoozesCard, { load: { ...empty, data: snoozesFixture }, now: NOW, onEnd: noop }));
     expect(html).toContain('deploy window');
     expect(html).toContain('ends in 1 h');
-    expect(html).not.toContain('End…');
-    expect(html).toContain('Snoozes are read-only in cloud0');
+    expect(html).toContain('data-testid="snooze-end"');
+    expect(html).toContain('End snooze');
+    expect(html).toContain('written directly to Cloud Monitoring');
+    expect(html).not.toContain('read-only');
+  });
+  it('shows Ending… on the snooze being ended and no button without onEnd', () => {
+    const ending = renderToStaticMarkup(createElement(SnoozesCard, { load: { ...empty, data: snoozesFixture }, now: NOW, onEnd: noop, ending: 'projects/proj-a/snoozes/s1' }));
+    expect(ending).toContain('Ending…');
+    const none = renderToStaticMarkup(createElement(SnoozesCard, { load: { ...empty, data: snoozesFixture }, now: NOW }));
+    expect(none).not.toContain('snooze-end');
+  });
+  it('scheduled snoozes cannot be ended', () => {
+    const s = { ...snoozesFixture.snoozes[0]!, state: 'scheduled' as const };
+    const html = renderToStaticMarkup(createElement(SnoozesCard, { load: { ...empty, data: { ...snoozesFixture, snoozes: [s] } }, now: NOW, onEnd: noop }));
+    expect(html).not.toContain('snooze-end');
   });
   it('empty list', () => {
     const html = renderToStaticMarkup(createElement(SnoozesCard, { load: { ...empty, data: { ...snoozesFixture, snoozes: [] } }, now: NOW }));

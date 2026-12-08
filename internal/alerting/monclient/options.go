@@ -3,8 +3,9 @@
 //
 // Reads use the Reader options (cloud0-reader or ADC). cloud0 never writes
 // alerting config to GCP (changes are pull requests on the infra repo), so the
-// server never sets Writer and every write method returns
-// alerting.ErrNotConfigured; only the opt-in real-GCP tests set it.
+// server sets Writer only for the SnoozeClient (snoozes are short-lived
+// operational state, written directly); every other write method returns
+// alerting.ErrNotConfigured, and only the opt-in real-GCP tests set it.
 package monclient
 
 import (
@@ -22,7 +23,7 @@ import (
 // Creds carries the client options of the reader and (tests only) a writer.
 type Creds struct {
 	Reader []option.ClientOption // nil = Application Default Credentials
-	Writer []option.ClientOption // nil = writes disabled (always, in the server)
+	Writer []option.ClientOption // nil = writes disabled (the server sets it for snoozes only)
 }
 
 // Roles named in permission_denied messages.

@@ -378,3 +378,52 @@ func TestFilesAndKindOfFile(t *testing.T) {
 		t.Error(tfconv.Address(tfconv.TypeUptime, "a"))
 	}
 }
+
+func TestAlertPolicyAutoClose(t *testing.T) {
+	attrs := func(t *testing.T, rest string, o tfconv.Options) map[string]any {
+		t.Helper()
+		got, err := tfconv.AlertPolicy("k", json.RawMessage(rest), o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc struct {
+			Resource map[string]map[string]map[string]any `json:"resource"`
+		}
+		if err := json.Unmarshal(got, &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc.Resource[tfconv.TypePolicy][tfconv.ResourceName("k")]
+	}
+	autoClose := func(a map[string]any) any {
+		as, _ := a["alert_strategy"].(map[string]any)
+		return as["auto_close"]
+	}
+	// No alertStrategy: the default.
+	if got := autoClose(attrs(t, `{"displayName":"x","combiner":"OR"}`, tfconv.Options{})); got != tfconv.DefaultAutoClose {
+		t.Errorf("default = %v", got)
+	}
+	// An alertStrategy without autoClose keeps its other fields and gets the default.
+	a := attrs(t, `{"displayName":"x","alertStrategy":{"notificationRateLimit":{"period":"300s"}}}`, tfconv.Options{})
+	if autoClose(a) != tfconv.DefaultAutoClose || a["alert_strategy"].(map[string]any)["notification_rate_limit"] == nil {
+		t.Errorf("merged = %v", a["alert_strategy"])
+	}
+	// The draft's own value wins over the default and the existing file's.
+	if got := autoClose(attrs(t, `{"displayName":"x","alertStrategy":{"autoClose":"604800s"}}`, tfconv.Options{AutoClose: "3600s"})); got != "604800s" {
+		t.Errorf("draft's own = %v", got)
+	}
+	// A rewrite without the draft's own keeps the existing file's.
+	if got := autoClose(attrs(t, `{"displayName":"x"}`, tfconv.Options{AutoClose: "3600s"})); got != "3600s" {
+		t.Errorf("kept = %v", got)
+	}
+}
+
+func TestExistingAutoClose(t *testing.T) {
+	obj := `{"resource":{"google_monitoring_alert_policy":{"cloud0_k":{"alert_strategy":{"auto_close":"1800s"}}}}}`
+	list := `{"resource":{"google_monitoring_alert_policy":{"cloud0_k":{"alert_strategy":[{"auto_close":"7200s"}]}}}}`
+	for in, want := range map[string]string{obj: "1800s", list: "7200s", `{"resource":{}}`: "", `not json`: "",
+		`{"resource":{"google_monitoring_alert_policy":{"cloud0_other":{"alert_strategy":{"auto_close":"1s"}}}}}`: ""} {
+		if got := tfconv.ExistingAutoClose([]byte(in), "k"); got != want {
+			t.Errorf("tfconv.ExistingAutoClose(%s) = %q, want %q", in, got, want)
+		}
+	}
+}

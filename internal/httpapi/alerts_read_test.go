@@ -353,7 +353,12 @@ func TestAlertsReadStatusGolden(t *testing.T) {
 	if st != 200 {
 		t.Fatal(st, m)
 	}
-	wantKeys(t, "status", m, "alerts_configured,billing_account_configured,projects,writes,generated_at")
+	wantKeys(t, "status", m, "alerts_configured,billing_account_configured,projects,writes,snoozes,generated_at")
+	sz, _ := m["snoozes"].(map[string]any)
+	wantKeys(t, "snoozes", sz, "mode,configured,role")
+	if sz["mode"] != "cloud_monitoring_direct" || sz["configured"] != false || sz["role"] != "roles/monitoring.snoozeEditor" {
+		t.Fatalf("snoozes: %v", sz)
+	}
 	if m["alerts_configured"] != true || m["billing_account_configured"] != true {
 		t.Fatalf("flags: %v", m)
 	}

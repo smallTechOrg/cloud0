@@ -213,3 +213,38 @@
   color: var(--ok);
   font-size: 0.85rem;
 }
+
+.snoozeControl {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.snoozeForm {
+  display: grid;
+  gap: 0.4rem;
+  flex-basis: 100%;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.snoozeForm p {
+  margin: 0;
+}
+
+.btnOn {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.snoozedChip {
+  font-size: 0.8rem;
+  padding: 0.05rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: #eef1f5;
+  color: var(--muted);
+}
