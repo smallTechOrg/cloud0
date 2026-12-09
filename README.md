@@ -176,6 +176,7 @@ Verify from another terminal (the API needs a Zer0 session: sign in with Google 
 
 ```sh
 # working directory: repo root
+curl -s http://127.0.0.1:8087/health          # public probe: {"status":"ok","version":"dev"} (CLOUD0_VERSION; the deploy sets the commit)
 curl -s http://127.0.0.1:8087/api/v1/health   # {"ok":true,"version":"0.1.0","db":"ok","migrations":"current","ui":"real","bigquery":{"status":"ok",...}}
 curl -s http://127.0.0.1:8087/api/v1/config   # {"projects":[...],"first_week":"2026-W18","current_week":"...","default_week":"...",...}
 curl -s -X POST http://127.0.0.1:8087/api/v1/refresh -d '{"mode":"week","week":"2026-W42"}'
@@ -464,7 +465,7 @@ Deployments go only through GitHub Actions; never deploy from a workstation.
 | Workflow | When | What |
 |---|---|---|
 | `ci.yml` | every PR | web typecheck, Vitest, static export; `go vet`; Go tests on SQLite and again on Postgres 17 (real-BigQuery tests skip: no credentials in CI); builds the image and smoke-tests it against Postgres: `migrate up`, the sign-in flow, and a week note surviving a new container |
-| `deploy-cloudrun.yml` | push to `main` or the v0.1 feature branch, or by hand (Actions → deploy-cloud-run → Run workflow) | CI, then build and push the image, deploy the `cloud0` service as revision `cloud0-sha-<commit>`, health-check the public `GET /api/v1/session` (it must report Zer0 sign-in) and confirm `/api/v1/health` answers cloud0's `401` without a session; if any of that fails, traffic goes back to the previous revision. Running it by hand with **drill_rollback** probes a path that 404s, to prove the rollback works. |
+| `deploy-cloudrun.yml` | push to `main` or the v0.1 feature branch, or by hand (Actions → deploy-cloud-run → Run workflow) | CI, then build and push the image, deploy the `cloud0` service as revision `cloud0-sha-<commit>`, health-check the public `GET /api/v1/session` (it must report Zer0 sign-in) and the public `GET /health` (status `ok`, version = the deployed commit), and confirm `/api/v1/health` answers cloud0's `401` without a session; if any of that fails, traffic goes back to the previous revision. Running it by hand with **drill_rollback** probes a path that 404s, to prove the rollback works. |
 
 **One-time setup.** Run it once as a project owner, with `gcloud auth login` and `gh auth login` done and `.env` filled in. Re-running it creates only what is missing. It never deploys.
 

@@ -57,6 +57,8 @@ const (
 	EnvZer0ClientSecret = "CLOUD0_ZER0_CLIENT_SECRET"
 	EnvZer0Tenant       = "CLOUD0_ZER0_TENANT"
 	EnvPublicURL        = "CLOUD0_PUBLIC_URL"
+	// EnvVersion is the deployed commit (short SHA) the deploy sets, reported by GET /health.
+	EnvVersion = "CLOUD0_VERSION"
 )
 
 // tenantPattern is a Zer0 tenant slug.
@@ -145,6 +147,9 @@ type Config struct {
 	// no trailing slash (https://cloud0.example.com). MCP results link to the
 	// dashboard with it; empty = results carry no `url`.
 	PublicURL string
+	// Version (CLOUD0_VERSION) is the deployed commit (short SHA), set by the
+	// deploy workflow and reported by GET /health; "" reads as "dev".
+	Version string
 
 	// Zer0 identity (spec/architecture.md → Zer0 identity), required to
 	// serve (Zer0Missing): "Sign in with Google" through Zer0 is the only way
@@ -288,6 +293,7 @@ func Load(getenv func(string) string) (Config, error) {
 
 	cfg.MCPTokens = splitList(get("CLOUD0_MCP_TOKEN"))
 	cfg.PublicURL = strings.TrimRight(get(EnvPublicURL), "/")
+	cfg.Version = strings.TrimSpace(get(EnvVersion))
 	if cfg.PublicURL != "" {
 		u, perr := url.Parse(cfg.PublicURL)
 		if perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
@@ -362,6 +368,7 @@ func (c Config) Redacted() map[string]any {
 		"jobs_invokers":         len(c.JobsInvokers),
 		"mcp_enabled":           len(c.MCPTokens) > 0,
 		"public_url":            c.PublicURL,
+		"version":               c.BuildVersion(),
 		"llm_api_key":           orKey,
 		"llm_base_url":          c.LLMBaseURL,
 		"llm_model":             c.LLMModel,
@@ -555,6 +562,15 @@ func (c Config) DatabaseTarget() string {
 }
 
 // Addr is the host:port the HTTP server listens on.
+// BuildVersion is the deployed commit for GET /health: CLOUD0_VERSION, or
+// "dev" when unset (a developer machine, tests).
+func (c Config) BuildVersion() string {
+	if c.Version == "" {
+		return "dev"
+	}
+	return c.Version
+}
+
 func (c Config) Addr() string { return fmt.Sprintf("%s:%d", c.Bind, c.Port) }
 
 func splitList(s string) []string {

@@ -254,7 +254,7 @@ func mcpReviewAnomaly(d Deps, ctx context.Context, args map[string]any) (map[str
 			return nil, mcpUserError(fmt.Sprintf("%s (scope %s) is not flagged as an anomaly; get_anomalies lists the flags", week, scope))
 		}
 	} else {
-		flagged, _ := services(t, row, true)
+		flagged, _ := services(t, row, true, mcpMaxServices)
 		names := make([]string, 0, len(flagged))
 		for _, s := range flagged {
 			name := s["service"].(string)

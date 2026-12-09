@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Smoke test of the deployable image against a real Postgres, as on Cloud Run: run `migrate up` like the
 # cloud0-migrate job, check `serve` refuses to start without the Zer0 settings, start it with a throwaway Zer0 config
-# (no Zer0 is contacted), check the sign-in gate (GET /api/v1/session says Zer0 sign-in is on, an API call without a
+# (no Zer0 is contacted), check the public probe GET /health and the sign-in gate (GET /api/v1/session says Zer0
+# sign-in is on, an API call without a
 # session gets cloud0's 401, a page redirects to /login, a Zer0 session minted for the throwaway client secret
 # works), write a week note, replace the container and read the note back. Run by CI on every PR and before every
 # deploy.
@@ -66,6 +67,8 @@ COOKIE="cloud0_user=$(session editor)"
 start
 session_body="$(curl -fsS -m 10 "${URL}/session")"
 printf '%s' "$session_body" | grep -q '"sign_in":{"zer0":true}' || fail "/api/v1/session does not say Zer0 sign-in is on: $session_body"
+body="$(curl -s -m 10 -w ' %{http_code}' "${SITE}/health")"
+case "$body" in '{"status":"ok","version":"dev"}'*' 200') ;; *) fail "the public probe GET /health got '$body', want 200 {\"status\":\"ok\",\"version\":\"dev\"}" ;; esac
 body="$(curl -s -m 10 -w ' %{http_code}' "${URL}/health")"
 case "$body" in *'"unauthorized"'*' 401') ;; *) fail "an API call without a session got '$body', want cloud0's 401" ;; esac
 curl -fs -m 10 "${SITE}/" | grep -q 'Request access' || fail "the public landing page at / did not render"
@@ -79,7 +82,7 @@ code="$(curl -s -m 10 -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: a
 [ "$code" = 401 ] || fail "the removed password sign-in POST /api/v1/login got $code, want 401"
 code="$(curl -s -m 10 -b "$COOKIE" -o /dev/null -w '%{http_code}' "${URL}/health")"
 [ "$code" = 200 ] || fail "a Zer0 session got $code, want 200"
-echo "   session says Zer0, API 401, landing page public, app -> /login, access request accepted, a Zer0 session works"
+echo "   session says Zer0, /health public, API 401, landing page public, app -> /login, access request accepted, a Zer0 session works"
 
 echo "4. a week note survives replacing the container"
 curl -fsS -m 10 -b "$COOKIE" -X PUT -H 'Content-Type: application/json' \

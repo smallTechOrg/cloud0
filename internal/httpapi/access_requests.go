@@ -21,8 +21,8 @@ import (
 )
 
 // Access requests (spec/api.md → Access requests). POST is public (the
-// landing page's "Request access" form, exempt from the password gate in
-// password.go); GET and PATCH are behind the gate like every other API call.
+// landing page's "Request access" form, exempt from the sign-in gate in
+// auth.go); GET and PATCH are behind the gate like every other API call.
 // Nothing is emailed or notified: the owner reviews requests in the app.
 
 const accessRequestsPath = apiPrefix + "/access-requests"

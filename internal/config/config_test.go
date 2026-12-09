@@ -401,3 +401,17 @@ func TestLoad_Zer0(t *testing.T) {
 		t.Errorf("loopback issuer: %v", err)
 	}
 }
+
+// CLOUD0_VERSION is the deployed commit for GET /health; unset reads as "dev".
+func TestLoad_Version(t *testing.T) {
+	m := minimal()
+	cfg, err := Load(env(m))
+	if err != nil || cfg.BuildVersion() != "dev" {
+		t.Fatalf("unset: %q (%v)", cfg.BuildVersion(), err)
+	}
+	m["CLOUD0_VERSION"] = " 3f2c1a9 "
+	cfg, err = Load(env(m))
+	if err != nil || cfg.BuildVersion() != "3f2c1a9" || cfg.Redacted()["version"] != "3f2c1a9" {
+		t.Fatalf("set: %q (%v)", cfg.BuildVersion(), err)
+	}
+}

@@ -19,7 +19,7 @@ import (
 	"github.com/smallTechOrg/cloud0/internal/store"
 )
 
-// jobsPrefix is outside /api/v1 and outside the password gate: job endpoints
+// jobsPrefix is outside /api/v1 and outside the Zer0 sign-in gate: job endpoints
 // are called by Cloud Scheduler with a Google OIDC ID token instead.
 const jobsPrefix = "/api/jobs"
 
