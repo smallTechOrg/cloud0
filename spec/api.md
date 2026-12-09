@@ -39,8 +39,17 @@ A **source failure during refresh is not an HTTP error**: `POST /refresh` return
 
 ## Endpoints
 
+### `GET /health`
+Public (no sign-in), the probe of the smallTech agent standard (zer0 `spec/agent-standard.md` → Health):
+```json
+{"status": "ok", "version": "3f2c1a9"}
+```
+`version` is the deployed commit from `CLOUD0_VERSION` (the deploy workflow sets the short SHA), `dev` when unset.
+503 with `{"status": "error", ...}` when the database does not answer a ping. Nothing else is reported here; the
+detailed view below needs sign-in.
+
 ### `GET /api/v1/health`
-200:
+Behind sign-in (401 without a session). 200:
 ```json
 {"ok": true, "version": "0.1.0", "db": "ok", "migrations": "current", "ui": "real",
  "bigquery": {"status": "ok", "checked_at": "2026-10-26T09:00:00Z", "error_code": null, "message": null, "fix_hint": null}}

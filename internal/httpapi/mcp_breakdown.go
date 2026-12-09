@@ -400,7 +400,7 @@ func (d Deps) mcpWeekView(ctx context.Context, args map[string]any) (mcpView, co
 }
 
 func mcpCostBreakdown(d Deps, ctx context.Context, args map[string]any) (map[string]any, error) {
-	top, err := argInt(args, "top", mcpDefaultItems, mcpMaxItems)
+	top, err := argListLimit(args, mcpDefaultItems, mcpMaxItems)
 	if err != nil {
 		return nil, err
 	}
@@ -416,8 +416,10 @@ func mcpCostBreakdown(d Deps, ctx context.Context, args map[string]any) (map[str
 	if total, ok := row.Cells[costtable.KeyTotal]; ok {
 		out["credits"] = creditsDetail(total, items, "name")
 	}
+	// `total` is the money total of what was counted (week header); the count of all items is `item_count`.
 	out["item_count"] = len(items)
-	out["items_truncated"] = len(items) > top
+	out["truncated"] = len(items) > top
+	out["items_truncated"] = out["truncated"] // older name, kept for callers that read it
 	if len(items) > top {
 		var net, gross, credits float64
 		for _, it := range items[top:] {
@@ -433,7 +435,7 @@ func mcpCostBreakdown(d Deps, ctx context.Context, args map[string]any) (map[str
 }
 
 func mcpTopMovers(d Deps, ctx context.Context, args map[string]any) (map[string]any, error) {
-	top, err := argInt(args, "top", mcpDefaultMovers, mcpMaxMovers)
+	top, err := argListLimit(args, mcpDefaultMovers, mcpMaxMovers)
 	if err != nil {
 		return nil, err
 	}
@@ -492,6 +494,7 @@ func mcpTopMovers(d Deps, ctx context.Context, args map[string]any) (map[string]
 	sort.SliceStable(byPct, func(i, j int) bool { return abs(byPct[i], "delta_pct") > abs(byPct[j], "delta_pct") })
 	out["mover_count"] = len(movers)
 	out["top_by_abs"], out["top_by_pct"] = head(byAbs, top), head(byPct, top)
+	out["truncated"] = len(byAbs) > top || len(byPct) > top
 	if row.Snapshot != nil && prev["available"] == false {
 		out["message"] = "No snapshot is stored for the previous week (" + prevWeek.String() + "), so there is nothing to compare with."
 	}

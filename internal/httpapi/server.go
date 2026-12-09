@@ -46,7 +46,7 @@ type Deps struct {
 	// answers 503 labels_not_configured (the UI then shows gcloud commands only).
 	Labeler labeler.Client
 	// Jobs wires /api/jobs/* (Cloud Scheduler, Google OIDC auth, outside the
-	// password gate); nil or CLOUD0_JOBS_* unset answers 503 jobs_not_configured.
+	// Zer0 sign-in gate); nil or CLOUD0_JOBS_* unset answers 503 jobs_not_configured.
 	Jobs *JobsDeps
 	// CloudRun reports broken Cloud Run services and jobs for GET /summary;
 	// nil makes that check "unknown".

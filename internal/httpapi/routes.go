@@ -45,6 +45,7 @@ const apiPrefix = "/api/v1"
 // router (tests enumerate its routes).
 func registerRoutes(mux *http.ServeMux, deps Deps) *router {
 	r := newRouter(mux, deps)
+	r.handle(http.MethodGet, healthPath, deps.handlePublicHealth)
 	r.handle(http.MethodGet, apiPrefix+"/health", deps.handleHealth)
 	r.handle(http.MethodGet, sessionPath, deps.handleSession)
 	r.handle(http.MethodPost, logoutPath, deps.handleLogout)

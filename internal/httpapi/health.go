@@ -70,3 +70,27 @@ func (d Deps) handleHealth(w http.ResponseWriter, r *http.Request) *APIError {
 	writeJSON(w, http.StatusOK, resp)
 	return nil
 }
+
+// healthPath is the public probe of the agent standard (zer0 spec/agent-standard.md → Health).
+const healthPath = "/health"
+
+// PublicHealth is the body of GET /health.
+type PublicHealth struct {
+	Status  string `json:"status"`  // ok | error
+	Version string `json:"version"` // deployed commit (CLOUD0_VERSION), "dev" when unset
+}
+
+// handlePublicHealth is GET /health: public, no sign-in, cheap enough for a
+// probe. "error" with 503 when the database does not answer; the detailed
+// view (migrations, UI, BigQuery) stays at the signed-in /api/v1/health.
+func (d Deps) handlePublicHealth(w http.ResponseWriter, r *http.Request) *APIError {
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	out, code := PublicHealth{Status: "ok", Version: d.Config.BuildVersion()}, http.StatusOK
+	if d.Store == nil || d.Store.Ping(ctx) != nil {
+		out.Status, code = "error", http.StatusServiceUnavailable
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, code, out)
+	return nil
+}

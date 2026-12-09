@@ -33,11 +33,12 @@ const (
 	maxMCPBodyBytes    = 1 << 20
 	mcpMaxWeeks        = 60
 	mcpDefaultWeeks    = 12
-	mcpMaxServices     = 40
+	mcpDefaultServices = 20 // get_weekly_costs `limit` (agent standard: default 20, max 50)
+	mcpMaxServices     = 50
 	mcpMaxNoteChars    = 2000
-	mcpDefaultItems    = 20 // get_cost_breakdown `top`
+	mcpDefaultItems    = 20 // get_cost_breakdown `limit` (alias `top`)
 	mcpMaxItems        = 50
-	mcpDefaultMovers   = 5 // get_top_movers `top`
+	mcpDefaultMovers   = 5 // get_top_movers `limit` (alias `top`): a ranking, so a short default
 	mcpMaxMovers       = 20
 	mcpMaxCredited     = 10
 	mcpMaxProjects     = 50
@@ -272,6 +273,11 @@ func propTop(def, max int, what string) map[string]any {
 		"description": fmt.Sprintf("How many %s to return (default %d, max %d).", what, def, max)}
 }
 
+// propTopAlias documents the old name of a list tool's `limit`, still accepted.
+func propTopAlias() map[string]any {
+	return map[string]any{"type": "integer", "minimum": 1, "description": "Old name of `limit`, still accepted; `limit` wins when both are given."}
+}
+
 func required(s map[string]any, keys ...string) map[string]any {
 	s["required"] = keys
 	return s
@@ -293,15 +299,16 @@ var mcpTools = []mcpTool{
 	{
 		name:        "get_weekly_costs",
 		description: "Use to answer 'what did we spend on GCP in week X and on which services': per-service net/gross/credits with change vs the previous week and anomaly flags for one ISO week, plus the week total, a credits summary (how much credits took off, and the most credited services), the snapshot's provenance (when it was fetched, by which BigQuery job, for which projects) and any note. Services are sorted by net cost, largest first. For a finer split (project, SKU, resource, Cloud Run service, product, environment, label) use get_cost_breakdown." + mcpCommon + mcpLink,
-		schema:      required(objSchema(map[string]any{"week": strProp("ISO week, e.g. 2026-W43 (required)."), "scope": propScope}), "week"),
-		page:        mcpPageCost,
-		run:         mcpWeeklyCosts,
+		schema: required(objSchema(map[string]any{"week": strProp("ISO week, e.g. 2026-W43 (required)."), "scope": propScope,
+			"limit": propTop(mcpDefaultServices, mcpMaxServices, "services")}), "week"),
+		page: mcpPageCost,
+		run:  mcpWeeklyCosts,
 	},
 	{
 		name:        "get_cost_breakdown",
-		description: "Use to split one week's GCP cost more finely than by service: `by` = project, sku, resource, cloud_run_service, product, environment or label (with `label_key`, e.g. app). Answers 'which project / SKU / Cloud Run service / product cost the most in week X' and 'what is inside Compute Engine' (by=sku with service=Compute Engine, then by=resource with service and sku). Returns the items largest net first, each with net/gross/credits and the change vs the previous week, the total of what was counted, a credits summary and the snapshot's provenance. Items beyond `top` are summed in `other`. Product and environment follow cloud0's attribution rules; label reads the raw GCP label and puts unlabelled cost under (no label)." + mcpCommon + mcpLink,
+		description: "Use to split one week's GCP cost more finely than by service: `by` = project, sku, resource, cloud_run_service, product, environment or label (with `label_key`, e.g. app). Answers 'which project / SKU / Cloud Run service / product cost the most in week X' and 'what is inside Compute Engine' (by=sku with service=Compute Engine, then by=resource with service and sku). Returns the items largest net first, each with net/gross/credits and the change vs the previous week, the total of what was counted, a credits summary and the snapshot's provenance. Items beyond `limit` are summed in `other`; `truncated` says whether any were. Product and environment follow cloud0's attribution rules; label reads the raw GCP label and puts unlabelled cost under (no label)." + mcpCommon + mcpLink,
 		schema: objSchema(map[string]any{"week": propWeekOpt, "by": propBy, "service": propService, "sku": propSKU, "label_key": propLabelKey,
-			"scope": propScope, "top": propTop(mcpDefaultItems, mcpMaxItems, "items")}),
+			"scope": propScope, "limit": propTop(mcpDefaultItems, mcpMaxItems, "items"), "top": propTopAlias()}),
 		page: mcpPageCost,
 		run:  mcpCostBreakdown,
 	},
@@ -318,7 +325,7 @@ var mcpTools = []mcpTool{
 		name:        "get_top_movers",
 		description: "Use to explain why a week's GCP bill changed: 'what went up or down the most in week X'. Compares one week with the week before and returns two lists: top_by_abs (largest absolute change in net cost) and top_by_pct (largest percentage change; items that were 0 the week before have no percentage and appear only in top_by_abs, marked new). Each mover has net, previous_net, delta_abs, delta_pct and the anomaly flag. Movers are services by default; set `by` for projects, SKUs, resources, Cloud Run services, products, environments or a label. `min_change` drops movers whose absolute change is smaller (useful to keep tiny items out of the percentage list)." + mcpCommon + mcpLink,
 		schema: objSchema(map[string]any{"week": propWeekOpt, "by": propBy, "service": propService, "sku": propSKU, "label_key": propLabelKey,
-			"scope": propScope, "top": propTop(mcpDefaultMovers, mcpMaxMovers, "movers per list"),
+			"scope": propScope, "limit": propTop(mcpDefaultMovers, mcpMaxMovers, "movers per list"), "top": propTopAlias(),
 			"min_change": map[string]any{"type": "number", "minimum": 0, "description": "Ignore movers whose absolute change is below this amount (default 0)."}}),
 		page: mcpPageCost,
 		run:  mcpTopMovers,
@@ -368,6 +375,15 @@ func argInt(args map[string]any, key string, def, max int) (int, error) {
 		return 0, mcpUserError(fmt.Sprintf("%s must be an integer from 1 to %d", key, max))
 	}
 	return int(f), nil
+}
+
+// argListLimit reads a list tool's `limit` (agent standard), falling back to
+// its old name `top`.
+func argListLimit(args map[string]any, def, max int) (int, error) {
+	if v, ok := args["limit"]; ok && v != nil {
+		return argInt(args, "limit", def, max)
+	}
+	return argInt(args, "top", def, max)
 }
 
 func argLimit(args map[string]any) (int, error) {
@@ -561,8 +577,9 @@ func weekHeader(r costtable.Row) map[string]any {
 	return m
 }
 
-// services lists a row's service cells, largest net first, bounded.
-func services(t costtable.Table, r costtable.Row, onlyFlagged bool) ([]map[string]any, bool) {
+// services lists a row's service cells, largest net first, at most limit of
+// them, and how many there were in all.
+func services(t costtable.Table, r costtable.Row, onlyFlagged bool, limit int) ([]map[string]any, int) {
 	labels := map[string]costtable.Column{}
 	for _, c := range t.Columns {
 		labels[c.Key] = c
@@ -591,10 +608,10 @@ func services(t costtable.Table, r costtable.Row, onlyFlagged bool) ([]map[strin
 		}
 		return out[i]["service"].(string) < out[j]["service"].(string)
 	})
-	if len(out) > mcpMaxServices {
-		return out[:mcpMaxServices], true
+	if len(out) > limit {
+		return out[:limit], len(out)
 	}
-	return out, false
+	return out, len(out)
 }
 
 // --- tools -----------------------------------------------------------------
@@ -620,6 +637,10 @@ func mcpListWeeks(d Deps, ctx context.Context, args map[string]any) (map[string]
 }
 
 func mcpWeeklyCosts(d Deps, ctx context.Context, args map[string]any) (map[string]any, error) {
+	limit, err := argInt(args, "limit", mcpDefaultServices, mcpMaxServices)
+	if err != nil {
+		return nil, err
+	}
 	to, err := d.mcpWeek(args, false)
 	if err != nil {
 		return nil, err
@@ -636,13 +657,20 @@ func mcpWeeklyCosts(d Deps, ctx context.Context, args map[string]any) (map[strin
 	out := weekHeader(row)
 	out["scope"], out["currency"] = scope, d.Config.Currency
 	out["thresholds"] = t.Thresholds
-	svcs, trunc := services(t, row, false)
-	out["services"], out["services_truncated"] = svcs, trunc
+	all, count := services(t, row, false, mcpMaxServices)
+	svcs := all
+	if len(svcs) > limit {
+		svcs = svcs[:limit]
+	}
+	// `total` is the week's money total (weekHeader); the count of all services is `service_count`.
+	out["services"], out["service_count"] = svcs, count
+	out["truncated"] = count > len(svcs)
+	out["services_truncated"] = out["truncated"] // older name, kept for callers that read it
 	if out["snapshot"], err = d.mcpProvenance(ctx, row.Snapshot); err != nil {
 		return nil, err
 	}
 	if total, ok := row.Cells[costtable.KeyTotal]; ok {
-		out["credits"] = creditsDetail(total, svcs, "service")
+		out["credits"] = creditsDetail(total, all, "service")
 	}
 	if row.Snapshot == nil {
 		out["message"] = "No snapshot is stored for this week; cloud0 has not fetched it yet."
@@ -686,7 +714,7 @@ func mcpAnomalies(d Deps, ctx context.Context, args map[string]any) (map[string]
 		wk, _ := isoweek.Parse(r.Week)
 		w := weekHeader(r)
 		w["review"] = review(wk, "")
-		svcs, _ := services(t, r, true)
+		svcs, _ := services(t, r, true, mcpMaxServices)
 		for _, s := range svcs {
 			s["review"] = review(wk, s["service"].(string))
 		}

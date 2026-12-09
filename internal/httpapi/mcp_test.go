@@ -513,6 +513,20 @@ func TestMCP_CostBreakdown(t *testing.T) {
 	if len(sc["items"].([]any)) != 2 || sc["items_truncated"] != true || num(sc["item_count"]) != 6 || num(other["count"]) != 4 {
 		t.Fatalf("truncated = %v", sc)
 	}
+	// `limit` is the standard name; `top` stays as an alias. `truncated` mirrors items_truncated.
+	sc = f.okTool(t, "get_cost_breakdown", `{"week":"2026-W42","by":"sku","limit":3,"top":1}`)
+	if len(sc["items"].([]any)) != 3 || sc["truncated"] != true || num(sc["item_count"]) != 6 {
+		t.Fatalf("limit = %v", sc)
+	}
+	sc = f.okTool(t, "get_cost_breakdown", `{"week":"2026-W42","by":"sku","limit":50}`)
+	if len(sc["items"].([]any)) != 6 || sc["truncated"] != false || sc["other"] != nil {
+		t.Fatalf("limit 50 = %v", sc)
+	}
+	if msg := f.errTool(t, "get_cost_breakdown", `{"week":"2026-W42","limit":51}`); !strings.Contains(msg, "limit must be an integer from 1 to 50") {
+		t.Fatalf("limit 51: %s", msg)
+	}
+	sc = f.okTool(t, "get_cost_breakdown", `{"week":"2026-W42","by":"sku","top":2}`)
+	other = sc["other"].(map[string]any)
 	sum := num(other["net"])
 	for _, x := range sc["items"].([]any) {
 		sum += num(x.(map[string]any)["net"])
@@ -617,8 +631,12 @@ func TestMCP_TopMovers(t *testing.T) {
 	}
 
 	sc = f.okTool(t, "get_top_movers", `{"week":"2026-W42","top":1,"min_change":50}`)
-	if num(sc["mover_count"]) != 2 || len(sc["top_by_abs"].([]any)) != 1 || len(sc["top_by_pct"].([]any)) != 1 {
+	if num(sc["mover_count"]) != 2 || len(sc["top_by_abs"].([]any)) != 1 || len(sc["top_by_pct"].([]any)) != 1 || sc["truncated"] != true {
 		t.Fatalf("top/min_change = %v", sc)
+	}
+	sc = f.okTool(t, "get_top_movers", `{"week":"2026-W42","limit":2,"min_change":50}`)
+	if len(sc["top_by_abs"].([]any)) != 2 || sc["truncated"] != false {
+		t.Fatalf("limit/min_change = %v", sc)
 	}
 	sc = f.okTool(t, "get_top_movers", `{"week":"2026-W42","by":"cloud_run_service"}`)
 	if abs = sc["top_by_abs"].([]any); len(abs) != 2 || m(abs, 0)["name"] != "api" || !eq(m(abs, 0)["delta_abs"], 15) || m(abs, 1)["new"] != true {
@@ -679,5 +697,22 @@ func TestMCP_RicherReadErrors(t *testing.T) {
 	sc := bare.okTool(t, "get_cost_breakdown", `{"week":"2026-W42","by":"label","label_key":"app"}`)
 	if sc["labels_captured"] != false || sc["message"] == nil {
 		t.Fatalf("no labels = %v", sc)
+	}
+}
+
+// get_weekly_costs: `limit` (default 20, max 50) bounds `services`; `service_count` and `truncated` say what was left out.
+func TestMCP_WeeklyCostsLimit(t *testing.T) {
+	f := newMCPRichFixture(t, "")
+	sc := f.okTool(t, "get_weekly_costs", `{"week":"2026-W42"}`)
+	n := len(sc["services"].([]any))
+	if n < 2 || num(sc["service_count"]) != float64(n) || sc["truncated"] != false || sc["services_truncated"] != false {
+		t.Fatalf("default = %v", sc)
+	}
+	sc = f.okTool(t, "get_weekly_costs", `{"week":"2026-W42","limit":1}`)
+	if len(sc["services"].([]any)) != 1 || num(sc["service_count"]) != float64(n) || sc["truncated"] != true || sc["services_truncated"] != true {
+		t.Fatalf("limit 1 = %v", sc)
+	}
+	if msg := f.errTool(t, "get_weekly_costs", `{"week":"2026-W42","limit":0}`); !strings.Contains(msg, "limit must be an integer from 1 to 50") {
+		t.Fatalf("limit 0: %s", msg)
 	}
 }

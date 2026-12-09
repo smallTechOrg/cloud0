@@ -49,12 +49,18 @@ returns, when to use it (and which tool to use instead), and that the result has
 | Tool | Arguments | Result |
 |---|---|---|
 | `list_weeks` | `from`, `to` (ISO weeks), `limit` (1-60, default 12), `scope` | `weeks` (newest first): week, dates, `week_status`, `available`, `snapshot`, `total` {net, gross, credits, delta_abs, delta_pct, flagged}, `pct_change`, `flagged` |
-| `get_weekly_costs` | `week` (required), `scope` | week header plus `services` (largest net first, max 40; net/gross/credits/delta/flagged), `credits`, `thresholds`, `note` |
-| `get_cost_breakdown` | `week` (default: last complete week), `by`, `service`, `sku`, `label_key`, `scope`, `top` (1-50, default 20) | week header (`total` = what was counted, after filters) plus `items` (largest net first; `name`, qualifiers, net/gross/credits/delta/flagged), `item_count`, `items_truncated`, `other` {count, net, gross, credits} for the items beyond `top`, `credits`, `filter`, `thresholds` |
+| `get_weekly_costs` | `week` (required), `scope`, `limit` (1-50, default 20) | week header plus `services` (largest net first, at most `limit`; net/gross/credits/delta/flagged), `service_count` (all services), `truncated` (also as `services_truncated`), `credits` (over all services), `thresholds`, `note` |
+| `get_cost_breakdown` | `week` (default: last complete week), `by`, `service`, `sku`, `label_key`, `scope`, `limit` (1-50, default 20; `top` is the old name, still accepted) | week header (`total` = what was counted, after filters) plus `items` (largest net first; `name`, qualifiers, net/gross/credits/delta/flagged), `item_count`, `truncated` (also as `items_truncated`), `other` {count, net, gross, credits} for the items beyond `limit`, `credits`, `filter`, `thresholds` |
 | `get_cost_trend` | `name` (required), `by`, `service`, `sku`, `label_key`, `from`, `to`, `limit`, `scope` | `item`, `points` (newest first: week, dates, `week_status`, `available`, `snapshot`, net/gross/credits/delta/flagged; a fetched week without cost for the item is 0, an unfetched week has no numbers), `summary` {weeks_with_data, total, average_net, min, max, change {from_week, to_week, abs, pct}} |
-| `get_top_movers` | `week` (default: last complete week), `by`, `service`, `sku`, `label_key`, `scope`, `top` (1-20, default 5), `min_change` (≥ 0) | week header plus `previous_week` {week, available, snapshot}, `top_by_abs`, `top_by_pct` (each mover: `name`, net, `previous_net`, delta_abs, delta_pct, flagged, `new`, `gone`), `mover_count`, `credits` |
+| `get_top_movers` | `week` (default: last complete week), `by`, `service`, `sku`, `label_key`, `scope`, `limit` (1-20, default 5; `top` still accepted), `min_change` (≥ 0) | week header plus `previous_week` {week, available, snapshot}, `top_by_abs`, `top_by_pct` (each mover: `name`, net, `previous_net`, delta_abs, delta_pct, flagged, `new`, `gone`), `mover_count`, `truncated` (either list was cut), `credits` |
 | `get_anomalies` | `from`, `to`, `limit`, `scope` | `flagged_weeks` (newest first) with `flagged_services`, `thresholds`, `weeks_checked`; each flagged week and service has `review` (null = open, else {state, reason, by, updated_at}) |
 | `get_notes` | `from`, `to`, `limit` | `notes` [{week, note (max 2000 chars), truncated}] |
+
+**Against the agent standard** (zer0 `spec/agent-standard.md` → MCP server). List results take `limit` and say
+`truncated`. Two kept differences: in cost results `total` is the money total of the week (as on the dashboard), so the
+count of all matches is `service_count` / `item_count` / `mover_count`; and the weekly tools (`list_weeks`,
+`get_cost_trend`, `get_anomalies`, `get_notes`) take ISO weeks: `from`/`to` are weeks, `to` is included, and `limit`
+counts weeks (default 12, max 60) — the "weekly figures" exception. `get_top_movers` is a ranking, so its default is 5.
 
 Ranges are bounded to 60 weeks; `scope` is `all` (default) or a configured project id. A week without a snapshot is
 not an error: the result has `available: false`, empty lists and a `message`. `get_top_movers` compares with the

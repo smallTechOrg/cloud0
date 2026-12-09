@@ -32,8 +32,9 @@
 #
 # The URL is public and Zer0 sign-in guards every page and API call (browsers sign in on /login). Nothing this
 # workflow holds opens the API, so the health check probes the public GET /api/v1/session (it must say Zer0 sign-in
-# is on, which also proves the new revision started: cloud0 refuses to start without the Zer0 settings) and confirms
-# /api/v1/health answers cloud0's own 401 to an anonymous request.
+# is on, which also proves the new revision started: cloud0 refuses to start without the Zer0 settings), the public
+# GET /health (status ok, version = this commit, from CLOUD0_VERSION) and confirms /api/v1/health answers cloud0's
+# own 401 to an anonymous request.
 name: deploy-cloud-run
 on:
   push:
@@ -210,7 +211,8 @@ jobs:
           env.update({k: os.environ[k] for k in ["CLOUD0_BILLING_ACCOUNT_ID", "CLOUD0_LABELS_IMPERSONATE", "CLOUD0_COST_COLUMNS", "CLOUD0_VENDOR_COLUMNS",
                                                  "CLOUD0_IAC_REPO", "CLOUD0_GITHUB_APP_ID", "CLOUD0_GITHUB_APP_INSTALLATION_ID", "CLOUD0_GITHUB_APP_KEY_FILE",
                                                  "CLOUD0_IAC_BRANCH", "CLOUD0_IAC_DIR", "CLOUD0_IAC_AUTOMERGE", "CLOUD0_JOBS_AUDIENCE", "CLOUD0_JOBS_INVOKERS", "CLOUD0_PUBLIC_URL"] if os.environ.get(k)})
-          env.update(CLOUD0_LOG_LEVEL="info")
+          # CLOUD0_VERSION: the deployed commit, reported by the public GET /health.
+          env.update(CLOUD0_LOG_LEVEL="info", CLOUD0_VERSION=os.environ["GITHUB_SHA"][:7])
           open(sys.argv[1], "w").write("".join(f"{k}: {json.dumps(v)}\n" for k, v in env.items()))
           PY
 
@@ -299,6 +301,13 @@ jobs:
           jq -e '.sign_in.zer0 == true and .signed_in == false' "$BODY" >/dev/null \
             || { echo "::error::/api/v1/session does not say Zer0 sign-in is on: $(head -c 300 "$BODY")"; exit 1; }
           echo "serving, sign-in: $(jq -c '.sign_in' "$BODY")"
+
+          # The public probe of the agent standard: GET /health answers ok with this deploy's commit.
+          code="$(check /health)"
+          if [ "$code" != 200 ] || ! jq -e --arg v "${GITHUB_SHA::7}" '.status == "ok" and .version == $v' "$BODY" >/dev/null; then
+            echo "::error::GET /health answered $code: $(head -c 300 "$BODY"), want 200 status ok version ${GITHUB_SHA::7}"; exit 1
+          fi
+          echo "health: $(jq -c . "$BODY")"
 
           # The URL is public: make sure cloud0's sign-in really guards it.
           code="$(check /api/v1/health)"

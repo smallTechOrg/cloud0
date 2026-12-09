@@ -132,8 +132,9 @@ func (g *authGate) wrap(next http.Handler) http.Handler {
 		// /mcp has its own bearer-token check (mcp.go); it is never open.
 		// POST /api/v1/access-requests is the landing page's public form.
 		// /auth/* and GET /api/v1/session are how one signs in and out.
+		// GET /health is the public probe (status and deployed commit only).
 		if public(r) || isPublicAccessRequest(r) || isJobPath(r.URL.Path) || r.URL.Path == mcpPath ||
-			isAuthPath(r.URL.Path) || r.URL.Path == sessionPath {
+			isAuthPath(r.URL.Path) || r.URL.Path == sessionPath || r.URL.Path == healthPath {
 			next.ServeHTTP(w, withPrincipal(r, who))
 			return
 		}
