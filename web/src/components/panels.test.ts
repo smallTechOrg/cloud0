@@ -18,6 +18,19 @@ function errorsHtml(data: ErrorsTableResponse = errorsTableFixture, selected: nu
 }
 
 describe('MetricsView', () => {
+  it('shows the change vs last week under a valued cell, and nothing without a prev value', () => {
+    const data: MetricsTableResponse = JSON.parse(JSON.stringify(metricsTableFixture));
+    data.compare_week = '2026-W42';
+    const vm = data.groups.find((g) => g.group === 'vm')!;
+    const row = vm.rows.find((r) => r.resource === 'vm-a')!;
+    row.cells.cpu_pct = { ...row.cells.cpu_pct, value: 12.5, prev_value: 10 };
+    const html = metricsHtml(data);
+    expect(html).toContain('data-testid="metrics-delta"');
+    expect(html).toContain('▲ 2.5 pp');
+    expect(html).toContain('title="2026-W42: 10.00 %"');
+    expect(metricsHtml(metricsTableFixture)).not.toContain('metrics-delta');
+  });
+
   it('renders the seven group headings in sheet order', () => {
     const html = metricsHtml();
     const order = ['VMs', 'Cloud SQL', 'Networking', 'Cloud Run', 'Cloud Storage', 'Cloud Logging', 'Errors'];

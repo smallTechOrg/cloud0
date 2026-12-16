@@ -154,6 +154,10 @@ func FetchCloudSQL(ctx context.Context, l Lister, projects []string, w gcpsource
 		}
 
 		sort.Strings(instances)
+		var tails sqlTails
+		if len(instances) > 0 {
+			tails = fetchCloudSQLTails(ctx, l, project, w, now, &res.Provenance)
+		}
 		for _, name := range instances {
 			row := gcpsource.MetricRow{
 				Group:    gcpsource.GroupCloudSQL,
@@ -164,6 +168,7 @@ func FetchCloudSQL(ctx context.Context, l Lister, projects []string, w gcpsource
 			for _, m := range cloudSQLMetrics {
 				row.Cells[m.Key] = cloudSQLCell(m, means[name], errs, provs)
 			}
+			tails.fill(row.Cells, name, means[name], errs, provs)
 			res.Metrics = append(res.Metrics, row)
 		}
 	}
@@ -208,4 +213,90 @@ func cloudSQLCell(m cloudSQLMetric, means map[string]*sqlMean, errs map[string]e
 		v /= den.sum / float64(den.n)
 	}
 	return gcpsource.V(v*100, "%", prov)
+}
+
+// sqlTails holds the per-minute p90 / p95 of the CPU ratio and of memory
+// total_usage per instance, with each tail query's error and provenance.
+type sqlTails struct {
+	vals  map[string]map[string]Tail // metric type → instance → tail
+	errs  map[string]error
+	provs map[string]gcpsource.Provenance
+}
+
+// sqlTailTypes are the metrics with a tail: CPU ratio and memory usage
+// (memory tail ÷ the instance's mean quota, like the mean column).
+var sqlTailTypes = []string{sqlCPUUtil, sqlMemUsage}
+
+func fetchCloudSQLTails(ctx context.Context, l Lister, project string, w gcpsource.Window, now func() time.Time, provs *[]gcpsource.Provenance) sqlTails {
+	t := sqlTails{vals: map[string]map[string]Tail{}, errs: map[string]error{}, provs: map[string]gcpsource.Provenance{}}
+	for _, mt := range sqlTailTypes {
+		q := cloudSQLQuery(project, mt, w)
+		q.Period = SamplePeriod
+		series, err := q.Run(ctx, l)
+		p := q.Provenance(SourceCloudSQL, now())
+		t.provs[mt] = p
+		*provs = append(*provs, p)
+		if err != nil {
+			t.errs[mt] = fmt.Errorf("monitoring: cloudsql %s tail in %s: %w", mt, project, err)
+			continue
+		}
+		samples := map[string][]float64{}
+		for _, ts := range series {
+			if name := cloudSQLInstance(ts); name != "" {
+				samples[name] = append(samples[name], pointValues(ts)...)
+			}
+		}
+		t.vals[mt] = map[string]Tail{}
+		for name, v := range samples {
+			if tl, ok := tailOf(v, 1); ok {
+				t.vals[mt][name] = tl
+			}
+		}
+	}
+	return t
+}
+
+// fill sets the four tail cells of one instance row.
+func (t sqlTails) fill(cells map[string]gcpsource.Cell, name string, means map[string]*sqlMean, errs map[string]error, provs map[string]gcpsource.Provenance) {
+	pick := map[string]func(Tail) float64{
+		"p90": func(x Tail) float64 { return x.P90 },
+		"p95": func(x Tail) float64 { return x.P95 },
+	}
+	keys := map[string][2]string{
+		sqlCPUUtil:  {gcpsource.MCPUP90, gcpsource.MCPUP95},
+		sqlMemUsage: {gcpsource.MMemoryP90, gcpsource.MMemoryP95},
+	}
+	for _, mt := range sqlTailTypes {
+		prov := t.provs[mt]
+		denom := ""
+		if mt == sqlMemUsage {
+			denom = sqlMemQuota
+			prov.Query = prov.Query + " / " + provs[sqlMemQuota].Query
+		}
+		for i, p := range []string{"p90", "p95"} {
+			key := keys[mt][i]
+			cell := func() gcpsource.Cell {
+				for _, err := range []error{t.errs[mt], errs[denom]} {
+					if err != nil {
+						_, _, hint := gcpsource.Classify(err, RoleHint, API)
+						return gcpsource.G("source failed", hint, "%", prov)
+					}
+				}
+				tl, ok := t.vals[mt][name]
+				if !ok {
+					return gcpsource.G("no data", "", "%", prov)
+				}
+				v := pick[p](tl)
+				if denom != "" {
+					den := means[denom]
+					if den == nil || den.n == 0 || den.sum == 0 {
+						return gcpsource.G("no data", "", "%", prov)
+					}
+					v /= den.sum / float64(den.n)
+				}
+				return gcpsource.V(v*100, "%", prov)
+			}()
+			cells[key] = cell
+		}
+	}
 }

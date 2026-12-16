@@ -4,6 +4,7 @@ import {
   GROUP_ORDER,
   buildErrorsCsv,
   buildMetricsCsv,
+  cellDelta,
   cellText,
   formatCount,
   formatMetricNumber,
@@ -131,5 +132,28 @@ describe('errors CSV', () => {
     expect(lb).toContain('Load balancer,project-a,,,,,,,,logging disabled,');
     expect(lb).toContain('backend service');
     expect(lines[lines.length - 1]).toBe('Total,,,2000,0,1452,3,3,40,,');
+  });
+});
+
+describe('week-over-week delta', () => {
+  it('compares percentages in percentage points', () => {
+    const d = cellDelta(cell({ value: 42.5, prev_value: 40.1 }), '2026-W50');
+    expect(d).toEqual({ text: '▲ 2.4 pp', direction: 'up', title: '2026-W50: 40.10 %' });
+    expect(cellDelta(cell({ value: 10, prev_value: 12 }))?.text).toBe('▼ 2.0 pp');
+  });
+
+  it('compares other units as a relative change', () => {
+    expect(cellDelta(cell({ unit: 'count', value: 120, prev_value: 100 }))).toMatchObject({ text: '▲ 20%', direction: 'up' });
+    expect(cellDelta(cell({ unit: 'GB', value: 0.95, prev_value: 1 }))).toMatchObject({ text: '▼ 5.0%', direction: 'down' });
+    expect(cellDelta(cell({ unit: 'count', value: 5000, prev_value: 10 }))?.text).toBe('▲ 49.9k%');
+    expect(cellDelta(cell({ unit: 'count', value: 3, prev_value: 0 }))?.text).toBe('new');
+    expect(cellDelta(cell({ unit: 'count', value: 7, prev_value: 7 }))).toMatchObject({ text: '± 0', direction: 'flat' });
+  });
+
+  it('is absent when either week has no value', () => {
+    expect(cellDelta(cell({ value: 5 }))).toBeNull();
+    expect(cellDelta(cell({ value: 5, prev_value: null }))).toBeNull();
+    expect(cellDelta(cell({ gap: 'no data', prev_value: 3 }))).toBeNull();
+    expect(cellDelta(undefined)).toBeNull();
   });
 });

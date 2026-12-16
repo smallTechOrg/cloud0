@@ -64,12 +64,23 @@ type Query struct {
 	Reducer monitoringpb.Aggregation_Reducer // REDUCE_NONE when unset
 	GroupBy []string
 	Window  gcpsource.Window
+	// Period is the alignment period; zero aligns to the whole window
+	// (one point per series).
+	Period time.Duration
 }
 
-// Request builds the API request: one point per series covering the window.
+func (q Query) period() time.Duration {
+	if q.Period > 0 {
+		return q.Period
+	}
+	return q.Window.End.Sub(q.Window.Start)
+}
+
+// Request builds the API request: one point per series covering the window
+// (or one point per Period when set).
 func (q Query) Request() *monitoringpb.ListTimeSeriesRequest {
 	agg := &monitoringpb.Aggregation{
-		AlignmentPeriod:    durationpb.New(q.Window.End.Sub(q.Window.Start)),
+		AlignmentPeriod:    durationpb.New(q.period()),
 		PerSeriesAligner:   q.Aligner,
 		CrossSeriesReducer: q.Reducer,
 		GroupByFields:      q.GroupBy,
@@ -90,7 +101,7 @@ func (q Query) Request() *monitoringpb.ListTimeSeriesRequest {
 func (q Query) Provenance(source string, fetchedAt time.Time) gcpsource.Provenance {
 	agg, _ := json.Marshal(map[string]any{
 		"project":              q.Project,
-		"alignment_period_s":   int64(q.Window.End.Sub(q.Window.Start).Seconds()),
+		"alignment_period_s":   int64(q.period().Seconds()),
 		"per_series_aligner":   q.Aligner.String(),
 		"cross_series_reducer": q.Reducer.String(),
 		"group_by_fields":      q.GroupBy,

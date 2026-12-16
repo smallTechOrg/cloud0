@@ -166,8 +166,8 @@ func TestFetchVM_MapsAgentSeriesByInstanceIDAndGapsVMsWithoutAgent(t *testing.T)
 	if c := m.Cells[gcpsource.MDisk]; c.Value != nil || c.Gap != "no data" {
 		t.Errorf("disk on agent VM without disk series = %+v, want no-data gap", c)
 	}
-	if len(res.Provenance) != 4 {
-		t.Errorf("want 4 provenance entries (cpu, mem, disk pct, disk bytes), got %d", len(res.Provenance))
+	if len(res.Provenance) != 6 {
+		t.Errorf("want 6 provenance entries (cpu, mem, disk pct, disk bytes, cpu tail, mem tail), got %d", len(res.Provenance))
 	}
 	if !res.Started.Equal(vmTestNow()) || !res.Finished.Equal(vmTestNow()) {
 		t.Errorf("timestamps %v %v", res.Started, res.Finished)

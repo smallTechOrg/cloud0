@@ -63,9 +63,14 @@ const (
 
 // Metric keys (column ids). The UI maps them to the sheet's headings.
 const (
-	MCPU            = "cpu_pct"
-	MMemory         = "memory_pct"
-	MDisk           = "disk_pct"
+	MCPU    = "cpu_pct"
+	MMemory = "memory_pct"
+	MDisk   = "disk_pct"
+	// Tail utilisation over the week's per-minute samples (VM, Cloud SQL).
+	MCPUP90         = "cpu_p90_pct"
+	MCPUP95         = "cpu_p95_pct"
+	MMemoryP90      = "memory_p90_pct"
+	MMemoryP95      = "memory_p95_pct"
 	MLBHours        = "lb_hours"
 	MOutboundGB     = "outbound_gb"
 	MInboundGB      = "inbound_gb"

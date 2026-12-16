@@ -325,6 +325,8 @@ export interface MetricCell {
   hint: string | null;
   provenance: Provenance;
   limit_level: LimitLevel | null;
+  /** The same cell in the previous ISO week's latest snapshot (null when absent or a gap there). */
+  prev_value?: number | null;
 }
 
 /** `id` is the run id for error batches. */
@@ -373,6 +375,10 @@ export interface MetricsTableResponse {
   generated_at: Timestamp;
   /** `null` when the week has no metric snapshot (every group then has `rows: []`). */
   snapshot: SnapshotRef | null;
+  /** The week `prev_value` comes from (always week − 1). */
+  compare_week?: WeekID;
+  /** `null` when the compare week has no metric snapshot. */
+  compare_snapshot?: SnapshotRef | null;
   /** Always seven groups: vm, cloudsql, networking, cloudrun, gcs, logging, errors. */
   groups: MetricGroup[];
 }
