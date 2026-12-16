@@ -64,6 +64,39 @@ export function cellText(cell: MetricCell | undefined): string {
   return formatMetricNumber(cell.value);
 }
 
+export type DeltaDirection = 'up' | 'down' | 'flat';
+
+export interface CellDelta {
+  /** e.g. "▲ 2.4 pp", "▼ 12%", "± 0", "new". */
+  text: string;
+  direction: DeltaDirection;
+  /** Tooltip: last week's value. */
+  title: string;
+}
+
+/**
+ * Change vs the previous week. Percentages compare in percentage points;
+ * everything else as a relative change. null when either side is missing.
+ */
+export function cellDelta(cell: MetricCell | undefined, compareWeek?: string): CellDelta | null {
+  if (!cell || isGap(cell) || cell.value === null || cell.value === undefined) return null;
+  const prev = cell.prev_value;
+  if (prev === null || prev === undefined) return null;
+  const cur = cell.value;
+  const title = `${compareWeek ? compareWeek : 'last week'}: ${formatMetricNumber(prev)}${cell.unit === '%' ? ' %' : cell.unit ? ` ${cell.unit}` : ''}`;
+  const diff = cur - prev;
+  const direction: DeltaDirection = Math.abs(diff) < 0.005 ? 'flat' : diff > 0 ? 'up' : 'down';
+  const arrow = direction === 'up' ? '▲' : direction === 'down' ? '▼' : '±';
+  if (direction === 'flat') return { text: '± 0', direction, title };
+  if (cell.unit === '%') {
+    return { text: `${arrow} ${Math.abs(diff).toFixed(1)} pp`, direction, title };
+  }
+  if (prev === 0) return { text: 'new', direction, title };
+  const rel = (Math.abs(diff) / Math.abs(prev)) * 100;
+  const relText = rel >= 1000 ? `${Math.round(rel / 100) / 10}k%` : rel >= 10 ? `${Math.round(rel)}%` : `${rel.toFixed(1)}%`;
+  return { text: `${arrow} ${relText}`, direction, title };
+}
+
 export function isGap(cell: MetricCell | undefined): boolean {
   return !!cell && cell.gap !== null && cell.gap !== undefined;
 }

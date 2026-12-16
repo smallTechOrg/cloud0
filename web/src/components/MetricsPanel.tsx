@@ -5,6 +5,7 @@ import { ApiError, getMetricsTable, toApiError } from '@/lib/api';
 import { downloadTextFile } from '@/lib/csv';
 import {
   buildMetricsCsv,
+  cellDelta,
   cellText,
   cellTitle,
   groupHeading,
@@ -66,7 +67,7 @@ export function MetricsView({ data, selected, onSelect }: ViewProps) {
   return (
     <div data-testid="metrics-block">
       {groups.map((g) => (
-        <GroupTable key={g.group} group={g} selected={selected} onSelect={onSelect} />
+        <GroupTable key={g.group} group={g} compareWeek={data.compare_week} selected={selected} onSelect={onSelect} />
       ))}
       {found ? (
         <MetricProvenance
@@ -80,7 +81,17 @@ export function MetricsView({ data, selected, onSelect }: ViewProps) {
   );
 }
 
-function GroupTable({ group, selected, onSelect }: { group: MetricGroup; selected: SelectedMetricCell | null; onSelect: ViewProps['onSelect'] }) {
+function GroupTable({
+  group,
+  compareWeek,
+  selected,
+  onSelect,
+}: {
+  group: MetricGroup;
+  compareWeek?: string;
+  selected: SelectedMetricCell | null;
+  onSelect: ViewProps['onSelect'];
+}) {
   return (
     <section className={styles.group} data-testid={`metrics-group-${group.group}`} data-group={group.group}>
       <h3 className={styles.groupHeading}>{groupHeading(group.group, group.label)}</h3>
@@ -128,6 +139,7 @@ function GroupTable({ group, selected, onSelect }: { group: MetricGroup; selecte
                       <MetricTd
                         key={c.key}
                         cell={r.cells[c.key]}
+                        compareWeek={compareWeek}
                         label={`${who.name} ${c.label}`}
                         selected={isSelected(selected, group.group, r.project, r.resource, c.key, isTotal)}
                         onClick={() =>
@@ -150,9 +162,22 @@ function GroupTable({ group, selected, onSelect }: { group: MetricGroup; selecte
   );
 }
 
-function MetricTd({ cell, label, selected, onClick }: { cell: MetricCell | undefined; label: string; selected: boolean; onClick: () => void }) {
+function MetricTd({
+  cell,
+  compareWeek,
+  label,
+  selected,
+  onClick,
+}: {
+  cell: MetricCell | undefined;
+  compareWeek?: string;
+  label: string;
+  selected: boolean;
+  onClick: () => void;
+}) {
   const gap = isGap(cell);
   const text = cellText(cell);
+  const delta = cellDelta(cell, compareWeek);
   const limitKey = !gap && cell ? limitClassKey(cell.limit_level) : null;
   const classes = [styles.num];
   if (limitKey) classes.push(styles[limitKey]);
@@ -164,12 +189,17 @@ function MetricTd({ cell, label, selected, onClick }: { cell: MetricCell | undef
         type="button"
         className={gap ? `${styles.cellButton} ${styles.gapText}` : styles.cellButton}
         title={cellTitle(cell)}
-        aria-label={`${label} ${text}, open provenance`}
+        aria-label={`${label} ${text}${delta ? `, ${delta.text} vs ${compareWeek ?? 'last week'}` : ''}, open provenance`}
         aria-pressed={selected}
         disabled={!cell}
         onClick={onClick}
       >
         <span>{text}</span>
+        {delta ? (
+          <span className={`${styles.delta} ${styles[`delta_${delta.direction}`]}`} title={delta.title} data-testid="metrics-delta" data-direction={delta.direction}>
+            {delta.text}
+          </span>
+        ) : null}
         {lvl ? <span className={styles.limitTag}>{lvl}</span> : null}
       </button>
       {gap && selected && cell?.hint ? (
@@ -221,6 +251,11 @@ export default function MetricsPanel({ week, scope, refreshToken }: MetricsPanel
             <>
               {' '}
               <StatusBadge status={data.snapshot ? data.week_status : null} stale={data.snapshot?.stale ?? false} />
+              {data.snapshot && data.compare_week ? (
+                <span className={styles.compareNote} data-testid="metrics-compare-note">
+                  {data.compare_snapshot ? `changes vs ${data.compare_week}` : `no ${data.compare_week} snapshot to compare`}
+                </span>
+              ) : null}
             </>
           ) : null}
         </div>

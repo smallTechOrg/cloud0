@@ -204,7 +204,10 @@ func TestMetricsTable_GroupsGapsScopeAndLimitLevels(t *testing.T) {
 		t.Fatalf("snapshot = %v", snap)
 	}
 	vm := groupByName(t, tbl, "vm")
-	if vm["label"] != "VM" || len(asList(t, vm["columns"])) != 3 {
+	if tbl["compare_week"] != "2026-W42" || tbl["compare_snapshot"] != nil {
+		t.Fatalf("compare = %v / %v, want 2026-W42 with no snapshot", tbl["compare_week"], tbl["compare_snapshot"])
+	}
+	if vm["label"] != "VM" || len(asList(t, vm["columns"])) != 7 {
 		t.Fatalf("vm group = %v", vm)
 	}
 	rows := asList(t, vm["rows"])

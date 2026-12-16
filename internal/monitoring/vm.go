@@ -158,6 +158,21 @@ func fetchVMProject(ctx context.Context, l Lister, project string, w gcpsource.W
 
 	disk, diskProv, diskErr := vmFetchDisk(ctx, l, project, w, nameByID, now, &provs)
 
+	// Tail utilisation: per-minute samples over the window, p90 / p95 per VM.
+	// A failed tail query only gaps its own cells.
+	cpuTailQ := cpuQ
+	cpuTailQ.Period = SamplePeriod
+	cpuTail, cpuTailProv, cpuTailErr := vmTails(ctx, l, cpuTailQ, now, &provs, func(ts *monitoringpb.TimeSeries) (string, bool) {
+		name := Label(ts, vmLabelInstanceName)
+		return name, name != ""
+	}, 100)
+	memTailQ := memQ
+	memTailQ.Period = SamplePeriod
+	memTail, memTailProv, memTailErr := vmTails(ctx, l, memTailQ, now, &provs, func(ts *monitoringpb.TimeSeries) (string, bool) {
+		name, ok := nameByID[Label(ts, vmLabelInstanceID)]
+		return name, ok
+	}, 1)
+
 	rows := make([]gcpsource.MetricRow, 0, len(vms))
 	for _, vm := range vms {
 		cells := map[string]gcpsource.Cell{
@@ -167,12 +182,57 @@ func fetchVMProject(ctx context.Context, l Lister, project string, w gcpsource.W
 		_, hasDisk := disk[vm.name]
 		hasAgent := hasMem || hasDisk
 		cells[gcpsource.MMemory] = vmAgentCell(mem, vm.name, memErr, hasAgent, memProv)
+		cells[gcpsource.MCPUP90] = vmTailCell(cpuTail, vm.name, cpuTailErr, cpuTailProv, func(t Tail) float64 { return t.P90 })
+		cells[gcpsource.MCPUP95] = vmTailCell(cpuTail, vm.name, cpuTailErr, cpuTailProv, func(t Tail) float64 { return t.P95 })
+		memP90, memP95 := map[string]float64{}, map[string]float64{}
+		if t, ok := memTail[vm.name]; ok {
+			memP90[vm.name], memP95[vm.name] = t.P90, t.P95
+		}
+		cells[gcpsource.MMemoryP90] = vmAgentCell(memP90, vm.name, memTailErr, hasAgent, memTailProv)
+		cells[gcpsource.MMemoryP95] = vmAgentCell(memP95, vm.name, memTailErr, hasAgent, memTailProv)
 		cells[gcpsource.MDisk] = vmAgentCell(disk, vm.name, diskErr, hasAgent, diskProv)
 		rows = append(rows, gcpsource.MetricRow{
 			Group: gcpsource.GroupVM, Project: project, Resource: vm.name, Cells: cells,
 		})
 	}
 	return rows, provs, nil
+}
+
+// vmTails runs a per-minute query and returns the p90 / p95 of each VM's
+// samples (×mul), pooling every series that maps to the same VM name.
+func vmTails(ctx context.Context, l Lister, q Query, now func() time.Time, provs *[]gcpsource.Provenance,
+	nameOf func(*monitoringpb.TimeSeries) (string, bool), mul float64) (map[string]Tail, gcpsource.Provenance, error) {
+	series, err := q.Run(ctx, l)
+	prov := q.Provenance(SourceVM, now())
+	*provs = append(*provs, prov)
+	if err != nil {
+		return nil, prov, err
+	}
+	samples := map[string][]float64{}
+	for _, ts := range series {
+		if name, ok := nameOf(ts); ok {
+			samples[name] = append(samples[name], pointValues(ts)...)
+		}
+	}
+	out := make(map[string]Tail, len(samples))
+	for name, vals := range samples {
+		if t, ok := tailOf(vals, mul); ok {
+			out[name] = t
+		}
+	}
+	return out, prov, nil
+}
+
+// vmTailCell renders a CPU tail column (compute metric: every VM has it).
+func vmTailCell(tails map[string]Tail, name string, qerr error, prov gcpsource.Provenance, pick func(Tail) float64) gcpsource.Cell {
+	if qerr != nil {
+		_, _, hint := gcpsource.Classify(qerr, RoleHint, API)
+		return gcpsource.G(vmGapSourceFailed, hint, vmUnitPct, prov)
+	}
+	if t, ok := tails[name]; ok {
+		return gcpsource.V(pick(t), vmUnitPct, prov)
+	}
+	return gcpsource.G(vmGapNoData, "", vmUnitPct, prov)
 }
 
 // vmAgentCell renders one Ops Agent column for a VM.

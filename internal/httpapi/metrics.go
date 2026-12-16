@@ -21,6 +21,9 @@ type metricColumnJSON struct {
 type metricCell struct {
 	store.CellJSON
 	LimitLevel *string `json:"limit_level"`
+	// PrevValue is the same cell's value in the previous ISO week's latest
+	// snapshot (null when that week has no snapshot or the cell was a gap).
+	PrevValue *float64 `json:"prev_value"`
 }
 
 type metricRowJSON struct {
@@ -46,7 +49,11 @@ type metricsTableResponse struct {
 	Scope       string                 `json:"scope"`
 	GeneratedAt time.Time              `json:"generated_at"`
 	Snapshot    *costtable.SnapshotRef `json:"snapshot"`
-	Groups      []metricGroupJSON      `json:"groups"`
+	// CompareWeek is the week prev_value comes from (always week−1);
+	// CompareSnapshot is null when that week has no metric snapshot.
+	CompareWeek     string                 `json:"compare_week"`
+	CompareSnapshot *costtable.SnapshotRef `json:"compare_snapshot"`
+	Groups          []metricGroupJSON      `json:"groups"`
 }
 
 func (d Deps) handleMetricsTable(w http.ResponseWriter, r *http.Request) *APIError {
@@ -66,6 +73,9 @@ func (d Deps) handleMetricsTable(w http.ResponseWriter, r *http.Request) *APIErr
 		Week: week.String(), WeekStart: store.FormatDate(week.Start()), WeekEnd: store.FormatDate(week.Sunday()),
 		WeekStatus: status, Scope: scope, GeneratedAt: now.Truncate(time.Second),
 	}
+
+	prev := week.Prev()
+	resp.CompareWeek = prev.String()
 
 	snap, stored, err := store.LatestMetricSnapshot(ctx, d.Store.DB, week)
 	has := true
@@ -100,7 +110,35 @@ func (d Deps) handleMetricsTable(w http.ResponseWriter, r *http.Request) *APIErr
 			}
 		}
 	}
+	resp.Groups = buildMetricGroups(has, stored, errRows, scope, levels)
 
+	if has {
+		psnap, pstored, err := store.LatestMetricSnapshot(ctx, d.Store.DB, prev)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+		case err != nil:
+			return ErrInternal(err)
+		default:
+			resp.CompareSnapshot = snapshotRef(psnap.ID, psnap.FetchedAt, psnap.StatusAtFetch, psnap.RunID, psnap.RowCount, isoweek.StatusAt(prev, now, d.settle()))
+			var perr []gcpsource.ErrorRow
+			_, rows, ok, aerr := d.latestErrors(r, prev, scope)
+			if aerr != nil {
+				return aerr
+			}
+			if ok {
+				perr = rows
+			}
+			attachPrevValues(resp.Groups, buildMetricGroups(true, pstored, perr, scope, map[string]string{}))
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
+	return nil
+}
+
+// buildMetricGroups assembles every group of the table in the frozen order;
+// without a snapshot (has=false) each group has columns and no rows.
+func buildMetricGroups(has bool, stored []gcpsource.MetricRow, errRows []gcpsource.ErrorRow, scope string, levels map[string]string) []metricGroupJSON {
+	out := make([]metricGroupJSON, 0, len(gcpsource.MetricGroups()))
 	for _, spec := range gcpsource.MetricGroups() {
 		g := metricGroupJSON{Group: spec.Group, Label: spec.Label, Columns: make([]metricColumnJSON, 0, len(spec.Columns)), Rows: []metricRowJSON{}}
 		for _, c := range spec.Columns {
@@ -123,10 +161,40 @@ func (d Deps) handleMetricsTable(w http.ResponseWriter, r *http.Request) *APIErr
 				g.Rows = []metricRowJSON{}
 			}
 		}
-		resp.Groups = append(resp.Groups, g)
+		out = append(out, g)
 	}
-	writeJSON(w, http.StatusOK, resp)
-	return nil
+	return out
+}
+
+// attachPrevValues sets prev_value on every cell of cur that has a valued
+// counterpart in prev, matched by group, project, resource, TOTAL-ness and
+// column.
+func attachPrevValues(cur, prev []metricGroupJSON) {
+	type key struct {
+		group, project, resource, col string
+		total                         bool
+	}
+	idx := map[key]float64{}
+	for _, g := range prev {
+		for _, r := range g.Rows {
+			for col, c := range r.Cells {
+				if c.Value != nil && c.Gap == nil {
+					idx[key{g.Group, r.Project, r.Resource, col, r.IsTotal}] = *c.Value
+				}
+			}
+		}
+	}
+	for _, g := range cur {
+		for _, r := range g.Rows {
+			for col, c := range r.Cells {
+				if v, ok := idx[key{g.Group, r.Project, r.Resource, col, r.IsTotal}]; ok {
+					pv := v
+					c.PrevValue = &pv
+					r.Cells[col] = c
+				}
+			}
+		}
+	}
 }
 
 func levelFor(levels map[string]string, group, key string, c store.CellJSON) *string {

@@ -27,7 +27,11 @@ func MetricGroups() []MetricGroupSpec {
 	util := func() []MetricColumn {
 		return []MetricColumn{
 			{MCPU, "CPU %", "%"},
+			{MCPUP90, "CPU p90 %", "%"},
+			{MCPUP95, "CPU p95 %", "%"},
 			{MMemory, "Memory %", "%"},
+			{MMemoryP90, "Memory p90 %", "%"},
+			{MMemoryP95, "Memory p95 %", "%"},
 			{MDisk, "Disk %", "%"},
 		}
 	}

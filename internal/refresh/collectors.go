@@ -112,7 +112,7 @@ func StandardCollectors(s Sources) []Collector {
 		c.ErrorSource = src
 		return c
 	}
-	util := []string{gcpsource.MCPU, gcpsource.MMemory, gcpsource.MDisk}
+	util := []string{gcpsource.MCPU, gcpsource.MCPUP90, gcpsource.MCPUP95, gcpsource.MMemory, gcpsource.MMemoryP90, gcpsource.MMemoryP95, gcpsource.MDisk}
 	return []Collector{
 		mon("monitoring_vm", []Owned{columns(gcpsource.GroupVM, util...)}, monitoring.FetchVM),
 		mon("monitoring_cloudsql", []Owned{columns(gcpsource.GroupCloudSQL, util...)}, monitoring.FetchCloudSQL),
