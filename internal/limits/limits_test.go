@@ -19,9 +19,22 @@ var oct = gcpsource.Window{
 	End:   time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC),
 }
 
+// sampleRows were seeded allowances before the catalog discovered them; the
+// calculation tests keep using them as sample data.
+var sampleRows = []Allowance{
+	{ID: "gcs_storage_gb_month", Service: "Cloud Storage", Label: "Storage", Unit: "GB-month", Monthly: 5,
+		MetricGroup: gcpsource.GroupGCS, MetricKey: gcpsource.MStorageGBMonth},
+	{ID: "gcs_class_a_ops", Service: "Cloud Storage", Label: "Class A operations", Unit: "count", Monthly: 5000,
+		MetricGroup: gcpsource.GroupGCS, MetricKey: gcpsource.MClassAOps},
+	{ID: "cloudrun_requests", Service: "Cloud Run", Label: "Requests", Unit: "count", Monthly: 2000000,
+		MetricGroup: gcpsource.GroupCloudRun, MetricKey: gcpsource.MRequests},
+	{ID: "logging_gb", Service: "Cloud Logging", Label: "Log ingestion", Unit: "GB", Monthly: 50,
+		MetricGroup: gcpsource.GroupLogging, MetricKey: gcpsource.MLoggingGB},
+}
+
 func mustDefault(t *testing.T, id string) Allowance {
 	t.Helper()
-	for _, a := range Defaults() {
+	for _, a := range append(Defaults(), sampleRows...) {
 		if a.ID == id {
 			return a
 		}
@@ -32,15 +45,8 @@ func mustDefault(t *testing.T, id string) Allowance {
 
 func TestDefaults_SeedsSheetValuesWithStableIDs(t *testing.T) {
 	want := map[string]float64{
-		"gcs_storage_gb_month":  5,
-		"gcs_class_a_ops":       5000,
-		"gcs_class_b_ops":       50000,
-		"gcs_egress_na_gb":      100,
-		"cloudrun_requests":     2000000,
 		"cloudrun_cpu_vcpu_s":   180000,
 		"cloudrun_memory_gib_s": 360000,
-		"cloudrun_egress_gb":    1,
-		"logging_gb":            50,
 	}
 	got := Defaults()
 	if len(got) != len(want) {
@@ -293,16 +299,16 @@ func TestUsageFromRows_StubAlwaysFalse(t *testing.T) {
 
 func TestParseOverrides_ReadsLimitsAndWarn(t *testing.T) {
 	got, err := ParseOverrides(map[string]string{
-		"limit.gcs_storage_gb_month": "10",
-		"limit.logging_gb":           " 75.5 ",
-		"limit.warn_pct":             "90",
-		"anomaly.pct":                "abc", // not ours
-		"limit.unknown_thing":        "abc", // unknown id ignored
+		"limit.cloudrun_cpu_vcpu_s":   "10",
+		"limit.cloudrun_memory_gib_s": " 75.5 ",
+		"limit.warn_pct":              "90",
+		"anomaly.pct":                 "abc", // not ours
+		"limit.unknown_thing":         "abc", // unknown id ignored
 	})
 	if err != nil {
 		t.Fatalf("ParseOverrides: %v", err)
 	}
-	if got["gcs_storage_gb_month"] != 10 || got["logging_gb"] != 75.5 || got[WarnKey] != 90 {
+	if got["cloudrun_cpu_vcpu_s"] != 10 || got["cloudrun_memory_gib_s"] != 75.5 || got[WarnKey] != 90 {
 		t.Fatalf("got %v", got)
 	}
 	if _, ok := got["unknown_thing"]; ok {
@@ -322,11 +328,11 @@ func TestParseOverrides_WarnDefaultsTo80(t *testing.T) {
 
 func TestParseOverrides_RejectsBadValues(t *testing.T) {
 	bad := []map[string]string{
-		{"limit.gcs_class_a_ops": "five thousand"},
-		{"limit.gcs_class_a_ops": ""},
-		{"limit.gcs_class_a_ops": "-1"},
-		{"limit.gcs_class_a_ops": "NaN"},
-		{"limit.gcs_class_a_ops": "Inf"},
+		{"limit.cloudrun_cpu_vcpu_s": "five thousand"},
+		{"limit.cloudrun_cpu_vcpu_s": ""},
+		{"limit.cloudrun_cpu_vcpu_s": "-1"},
+		{"limit.cloudrun_cpu_vcpu_s": "NaN"},
+		{"limit.cloudrun_cpu_vcpu_s": "Inf"},
 		{"limit.warn_pct": "high"},
 		{"limit.warn_pct": "0"},
 		{"limit.warn_pct": "101"},
@@ -339,20 +345,20 @@ func TestParseOverrides_RejectsBadValues(t *testing.T) {
 }
 
 func TestApply_OverridesMonthlyByID(t *testing.T) {
-	out := Apply(Defaults(), map[string]float64{"logging_gb": 75, WarnKey: 90})
+	out := Apply(Defaults(), map[string]float64{"cloudrun_cpu_vcpu_s": 75, WarnKey: 90})
 	for _, a := range out {
 		switch a.ID {
-		case "logging_gb":
+		case "cloudrun_cpu_vcpu_s":
 			if a.Monthly != 75 {
-				t.Errorf("logging_gb = %v, want 75", a.Monthly)
+				t.Errorf("cpu = %v, want 75", a.Monthly)
 			}
-		case "gcs_storage_gb_month":
-			if a.Monthly != 5 {
-				t.Errorf("gcs untouched = %v", a.Monthly)
+		case "cloudrun_memory_gib_s":
+			if a.Monthly != 360000 {
+				t.Errorf("memory untouched = %v", a.Monthly)
 			}
 		}
 	}
-	if mustDefault(t, "logging_gb").Monthly != 50 {
+	if mustDefault(t, "cloudrun_cpu_vcpu_s").Monthly != 180000 {
 		t.Fatal("Apply mutated defaults")
 	}
 }

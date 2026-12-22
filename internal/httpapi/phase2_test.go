@@ -229,9 +229,10 @@ func TestMetricsTable_GroupsGapsScopeAndLimitLevels(t *testing.T) {
 		t.Fatalf("cpu limit_level must be present and null: %v", cpu)
 	}
 
-	// Cloud Run requests carry the limit level of cloudrun_requests (1M of 2M/month, projected over).
+	// Cloud Run requests have no seeded allowance any more (the catalog row on
+	// the Limits tab covers them), so no limit level on the cell.
 	cr := asMap(t, asMap(t, asMap(t, asList(t, groupByName(t, tbl, "cloudrun")["rows"])[0])["cells"])["requests"])
-	if num(cr["value"]) != 1000000 || (cr["limit_level"] != "ok" && cr["limit_level"] != "near" && cr["limit_level"] != "over") {
+	if num(cr["value"]) != 1000000 || cr["limit_level"] != nil {
 		t.Fatalf("requests cell = %v", cr)
 	}
 
@@ -353,8 +354,8 @@ func limitByID(t *testing.T, body map[string]any, id string) map[string]any {
 func TestLimits_GetPutValidationAndMonthToDate(t *testing.T) {
 	f := p2Fixture(t)
 	// Two weeks of the same month (Monday Oct 12 and Oct 19): month-to-date sums both.
-	f.deps.Refresh.Collectors = []refresh.Collector{collector("monitoring_logging", nil,
-		metricRowOf(gcpsource.GroupLogging, "project-a", "", map[string]gcpsource.Cell{gcpsource.MLoggingGB: fcell(5, "GB", "monitoring_logging")}))}
+	f.deps.Refresh.Collectors = []refresh.Collector{collector("monitoring_cloudrun", nil,
+		metricRowOf(gcpsource.GroupCloudRun, "project-a", "", map[string]gcpsource.Cell{gcpsource.MServiceCPUSec: fcell(5, "vCPU-s", "monitoring_cloudrun")}))}
 	// Stand-in clock: W42 refresh then W43 refresh.
 	f.refreshBody(t, `{"mode":"week","week":"2026-W42"}`)
 	f.refreshBody(t, `{"mode":"week","week":"2026-W43"}`)
@@ -368,40 +369,40 @@ func TestLimits_GetPutValidationAndMonthToDate(t *testing.T) {
 	if len(all) != len(limits.Defaults()) {
 		t.Fatalf("limits = %d", len(all))
 	}
-	lg := limitByID(t, lim, "logging_gb")
-	if num(lg["used"]) != 10 || num(lg["week_used"]) != 5 || num(lg["allowance"]) != 50 || num(lg["default_allowance"]) != 50 || lg["stub"] != false || lg["reason"] != nil {
-		t.Fatalf("logging_gb = %v", lg)
+	lg := limitByID(t, lim, "cloudrun_cpu_vcpu_s")
+	if num(lg["used"]) != 10 || num(lg["week_used"]) != 5 || num(lg["allowance"]) != 180000 || num(lg["default_allowance"]) != 180000 || lg["stub"] != false || lg["reason"] == nil || lg["editable"] != true {
+		t.Fatalf("cloudrun_cpu_vcpu_s = %v", lg)
 	}
 	if proj := num(lg["projected"]); proj <= 10 || lg["pct"] == nil || lg["level"] == "no data" {
-		t.Fatalf("logging_gb projection = %v", lg)
+		t.Fatalf("cloudrun_cpu_vcpu_s projection = %v", lg)
 	}
-	nd := limitByID(t, lim, "gcs_class_a_ops")
+	nd := limitByID(t, lim, "cloudrun_memory_gib_s")
 	if nd["level"] != "no data" || nd["used"] != nil || nd["week_used"] != nil || nd["projected"] != nil {
 		t.Fatalf("no-data limit = %v", nd)
 	}
 
 	// W42 only counts W42's snapshot in the month.
 	_, l42, _ := f.doJSON(t, http.MethodGet, "/api/v1/limits?week=2026-W42", "")
-	if num(limitByID(t, l42, "logging_gb")["used"]) != 5 {
-		t.Fatalf("W42 used = %v", limitByID(t, l42, "logging_gb"))
+	if num(limitByID(t, l42, "cloudrun_cpu_vcpu_s")["used"]) != 5 {
+		t.Fatalf("W42 used = %v", limitByID(t, l42, "cloudrun_cpu_vcpu_s"))
 	}
 
 	// PUT: lower the allowance → over; response is the GET body; persisted.
-	res, put, _ := f.doJSON(t, http.MethodPut, "/api/v1/limits", `{"allowances":{"logging_gb":10,"gcs_class_a_ops":0},"warn_pct":90}`)
+	res, put, _ := f.doJSON(t, http.MethodPut, "/api/v1/limits", `{"allowances":{"cloudrun_cpu_vcpu_s":10,"cloudrun_memory_gib_s":0},"warn_pct":90}`)
 	if res.StatusCode != 200 || num(put["warn_pct"]) != 90 || put["updated_at"] == nil {
 		t.Fatalf("put = %d %v", res.StatusCode, put)
 	}
-	lg = limitByID(t, put, "logging_gb")
-	if num(lg["allowance"]) != 10 || num(lg["default_allowance"]) != 50 || lg["level"] != "over" {
+	lg = limitByID(t, put, "cloudrun_cpu_vcpu_s")
+	if num(lg["allowance"]) != 10 || num(lg["default_allowance"]) != 180000 || lg["level"] != "over" {
 		t.Fatalf("after put = %v", lg)
 	}
 	_, again, _ := f.doJSON(t, http.MethodGet, "/api/v1/limits", "")
-	if num(limitByID(t, again, "logging_gb")["allowance"]) != 10 || num(again["warn_pct"]) != 90 {
+	if num(limitByID(t, again, "cloudrun_cpu_vcpu_s")["allowance"]) != 10 || num(again["warn_pct"]) != 90 {
 		t.Fatalf("not persisted: %v", again)
 	}
 	// Reset by PUTting the default.
-	_, reset, _ := f.doJSON(t, http.MethodPut, "/api/v1/limits", `{"allowances":{"logging_gb":50,"gcs_class_b_ops":60000}}`)
-	if num(limitByID(t, reset, "logging_gb")["allowance"]) != 50 || num(limitByID(t, reset, "gcs_class_b_ops")["allowance"]) != 60000 || num(reset["warn_pct"]) != 90 {
+	_, reset, _ := f.doJSON(t, http.MethodPut, "/api/v1/limits", `{"allowances":{"cloudrun_cpu_vcpu_s":180000,"cloudrun_memory_gib_s":400000}}`)
+	if num(limitByID(t, reset, "cloudrun_cpu_vcpu_s")["allowance"]) != 180000 || num(limitByID(t, reset, "cloudrun_memory_gib_s")["allowance"]) != 400000 || num(reset["warn_pct"]) != 90 {
 		t.Fatalf("reset = %v", reset)
 	}
 
@@ -409,11 +410,11 @@ func TestLimits_GetPutValidationAndMonthToDate(t *testing.T) {
 	before, _ := store.GetSettingsWithPrefix(context.Background(), f.store.DB, "limit.")
 	for _, c := range []struct{ body, code string }{
 		{`{"allowances":{"nope":5}}`, "invalid_limit"},
-		{`{"allowances":{"logging_gb":-1}}`, "invalid_limit"},
+		{`{"allowances":{"cloudrun_cpu_vcpu_s":-1}}`, "invalid_limit"},
 		{`{"warn_pct":0}`, "invalid_limit"},
 		{`{"warn_pct":101}`, "invalid_limit"},
-		{`{"allowances":{"logging_gb":5},"warn_pct":150}`, "invalid_limit"},
-		{`{"allowances":{"logging_gb":"lots"}}`, "invalid_request"},
+		{`{"allowances":{"cloudrun_cpu_vcpu_s":5},"warn_pct":150}`, "invalid_limit"},
+		{`{"allowances":{"cloudrun_cpu_vcpu_s":"lots"}}`, "invalid_request"},
 		{`{"warn_pct":"x"}`, "invalid_request"},
 		{`{}`, "invalid_request"},
 		{``, "invalid_request"},

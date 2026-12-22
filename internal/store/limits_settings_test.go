@@ -18,19 +18,19 @@ func TestLimitSettings_PutGetValidateWithLimitsPackage(t *testing.T) {
 	if tgt, err := GetMonthlyTarget(ctx, s.DB); err != nil || tgt != nil {
 		t.Fatalf("fresh target = %v %v", tgt, err)
 	}
-	kv := map[string]string{limits.SettingKey("logging_gb"): "75", "limit.warn_pct": "90"}
+	kv := map[string]string{limits.SettingKey("cloudrun_cpu_vcpu_s"): "75", "limit.warn_pct": "90"}
 	if err := PutSettings(ctx, s.DB, kv, testNow); err != nil {
 		t.Fatal(err)
 	}
-	if err := PutSettings(ctx, s.DB, map[string]string{limits.SettingKey("logging_gb"): "80"}, testNow.Add(time.Minute)); err != nil {
+	if err := PutSettings(ctx, s.DB, map[string]string{limits.SettingKey("cloudrun_cpu_vcpu_s"): "80"}, testNow.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	m, err := GetSettingsWithPrefix(ctx, s.DB, limits.SettingPrefix)
-	if err != nil || len(m) != 2 || m["limit.logging_gb"] != "80" {
+	if err != nil || len(m) != 2 || m["limit.cloudrun_cpu_vcpu_s"] != "80" {
 		t.Fatalf("prefix = %v %v", m, err)
 	}
 	ov, err := limits.ParseOverrides(m)
-	if err != nil || ov["logging_gb"] != 80 || ov[limits.WarnKey] != 90 {
+	if err != nil || ov["cloudrun_cpu_vcpu_s"] != 80 || ov[limits.WarnKey] != 90 {
 		t.Fatalf("overrides = %v %v", ov, err)
 	}
 	if ts, _ := LimitsUpdatedAt(ctx, s.DB); ts == nil || !ts.Equal(testNow.Add(time.Minute)) {
