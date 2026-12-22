@@ -302,7 +302,7 @@ func (d Deps) handlePutLimits(w http.ResponseWriter, r *http.Request) *APIError 
 	}
 	if len(body.Allowances) == 0 && body.WarnPct == nil {
 		return ErrInvalidRequest("Send at least one of allowances or warn_pct.").
-			WithHint(`For example {"allowances":{"logging_gb":75},"warn_pct":90}.`)
+			WithHint(`For example {"allowances":{"cloudrun_cpu_vcpu_s":200000},"warn_pct":90}.`)
 	}
 	known := map[string]bool{}
 	for _, a := range limits.Defaults() {

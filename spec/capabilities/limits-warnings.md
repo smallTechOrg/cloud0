@@ -6,7 +6,7 @@ Compares the week's (and month-to-date) usage against configurable free-tier all
 ## Inputs
 | Input | Type | Source | Required |
 |---|---|---|---|
-| Allowances | per-limit numbers | `settings` keys `limit.<id>` seeded with the sheet's values (GCS 5 GB-month / 5,000 Class A / 50,000 Class B / 100 GB NA egress; Cloud Run 2M requests / 180k vCPU-s / 360k GiB-s / 1 GB egress; Cloud Logging 50 GB; disk throughput 50 GiB/month) editable in the UI | yes |
+| Allowances | per-limit numbers | free tiers discovered from the Cloud Billing catalog for every SKU used (read-only), plus `settings` keys `limit.<id>` for the two the catalog cannot show — Cloud Run 180k vCPU-s and 360k GiB-s per month (granted as discounts) — editable in the UI | yes |
 | Usage | metric values | `metrics-block.md` rows and billing usage | yes |
 | Warn threshold | percent (default 80) | `settings` | yes |
 

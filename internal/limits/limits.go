@@ -51,34 +51,20 @@ type Allowance struct {
 // SettingKey returns the settings key for an allowance id.
 func SettingKey(id string) string { return SettingPrefix + id }
 
+// defaults are the free tiers the Cloud Billing catalog cannot show: Cloud
+// Run's CPU and memory allowances are granted as discounts, not as a price-0
+// tier. Every other free tier is discovered from the catalog (package
+// freetier).
 var defaults = []Allowance{
-	{ID: "gcs_storage_gb_month", Service: "Cloud Storage", Label: "Storage", Unit: "GB-month", Monthly: 5,
-		MetricGroup: gcpsource.GroupGCS, MetricKey: gcpsource.MStorageGBMonth},
-	{ID: "gcs_class_a_ops", Service: "Cloud Storage", Label: "Class A operations", Unit: "count", Monthly: 5000,
-		MetricGroup: gcpsource.GroupGCS, MetricKey: gcpsource.MClassAOps},
-	{ID: "gcs_class_b_ops", Service: "Cloud Storage", Label: "Class B operations", Unit: "count", Monthly: 50000,
-		MetricGroup: gcpsource.GroupGCS, MetricKey: gcpsource.MClassBOps},
-	// The 100 GB North-America egress allowance is measured with the
-	// Networking block's outbound bytes, the closest collected metric.
-	{ID: "gcs_egress_na_gb", Service: "Cloud Storage", Label: "Egress (North America)", Unit: "GB", Monthly: 100,
-		MetricGroup: gcpsource.GroupNetworking, MetricKey: gcpsource.MOutboundGB},
-	{ID: "cloudrun_requests", Service: "Cloud Run", Label: "Requests", Unit: "count", Monthly: 2000000,
-		MetricGroup: gcpsource.GroupCloudRun, MetricKey: gcpsource.MRequests},
 	{ID: "cloudrun_cpu_vcpu_s", Service: "Cloud Run", Label: "CPU", Unit: "vCPU-s", Monthly: 180000,
 		MetricGroup: gcpsource.GroupCloudRun, MetricKey: gcpsource.MServiceCPUSec,
 		Reason: "free tier is consumed by active + idle min-instance CPU"},
 	{ID: "cloudrun_memory_gib_s", Service: "Cloud Run", Label: "Memory", Unit: "GiB-s", Monthly: 360000,
 		MetricGroup: gcpsource.GroupCloudRun, MetricKey: gcpsource.MServiceMemGiBs,
 		Reason: "free tier is consumed by active + idle min-instance memory"},
-	{ID: "cloudrun_egress_gb", Service: "Cloud Run", Label: "Egress", Unit: "GB", Monthly: 1,
-		MetricGroup: gcpsource.GroupCloudRun, MetricKey: gcpsource.MEgressInterGB},
-	{ID: "logging_gb", Service: "Cloud Logging", Label: "Log ingestion", Unit: "GB", Monthly: 50,
-		MetricGroup: gcpsource.GroupLogging, MetricKey: gcpsource.MLoggingGB},
 }
 
-// Defaults returns a fresh copy of the seeded allowances. Free tiers with a
-// catalog price tier are discovered instead (package freetier); these rows
-// cover the ones measured from metrics or granted as credits.
+// Defaults returns a fresh copy of the seeded allowances.
 func Defaults() []Allowance {
 	out := make([]Allowance, len(defaults))
 	copy(out, defaults)
