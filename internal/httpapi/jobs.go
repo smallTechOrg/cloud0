@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/smallTechOrg/cloud0/internal/billing"
+	"github.com/smallTechOrg/cloud0/internal/isoweek"
+	"github.com/smallTechOrg/cloud0/internal/limits"
 	"github.com/smallTechOrg/cloud0/internal/oidc"
 	"github.com/smallTechOrg/cloud0/internal/spendcheck"
 	"github.com/smallTechOrg/cloud0/internal/store"
@@ -86,6 +88,16 @@ type spendCheckBody struct {
 	ThresholdPct *float64 `json:"threshold_pct"`
 	MinAmount    *float64 `json:"min_amount"`
 	Periods      []string `json:"periods"`
+	// Limits (default true) also checks every free-tier allowance and logs a
+	// limit_warning line for each at or above the warn threshold.
+	Limits *bool `json:"limits"`
+}
+
+// spendCheckResponse is the spend check plus the free-tier limit check.
+type spendCheckResponse struct {
+	spendcheck.Result
+	LimitWarnings   []limits.Warning `json:"limit_warnings"`
+	LimitCheckError *string          `json:"limit_check_error"`
 }
 
 func (b spendCheckBody) resolve() (float64, float64, []string, *APIError) {
@@ -138,7 +150,7 @@ func (d Deps) handleSpendCheck(w http.ResponseWriter, r *http.Request) *APIError
 		return aerr
 	}
 	var body spendCheckBody
-	if aerr := decodeJobsBody(w, r, &body, `Send {"threshold_pct": 20, "min_amount": 100, "periods": ["day", "week", "month"]} (every field optional).`); aerr != nil {
+	if aerr := decodeJobsBody(w, r, &body, `Send {"threshold_pct": 20, "min_amount": 100, "periods": ["day", "week", "month"], "limits": true} (every field optional).`); aerr != nil {
 		return aerr
 	}
 	x, min, periods, aerr := body.resolve()
@@ -166,12 +178,71 @@ func (d Deps) handleSpendCheck(w http.ResponseWriter, r *http.Request) *APIError
 		d.Logger.ErrorContext(r.Context(), "jobs.spend_check.log", slog.String("error", err.Error()))
 	}
 	d.storeSpendCheck(r.Context(), res, caller)
+	resp := spendCheckResponse{Result: res, LimitWarnings: []limits.Warning{}}
+	if body.Limits == nil || *body.Limits {
+		resp.LimitWarnings, resp.LimitCheckError = d.limitWarnings(r.Context(), d.now())
+		var fresh []limits.Warning
+		for _, lw := range resp.LimitWarnings {
+			if lw.Alerted {
+				fresh = append(fresh, lw)
+			}
+		}
+		if err := limits.WriteWarningLines(out, fresh); err != nil && d.Logger != nil {
+			d.Logger.ErrorContext(r.Context(), "jobs.limit_check.log", slog.String("error", err.Error()))
+		}
+	}
 	if d.Logger != nil {
 		d.Logger.InfoContext(r.Context(), "jobs.spend_check", slog.String("caller", caller),
-			slog.Int("findings", len(res.Findings)), slog.Int("checked", res.Checked))
+			slog.Int("findings", len(res.Findings)), slog.Int("checked", res.Checked),
+			slog.Int("limit_warnings", len(resp.LimitWarnings)))
 	}
-	writeJSON(w, http.StatusOK, res)
+	writeJSON(w, http.StatusOK, resp)
 	return nil
+}
+
+// limitWarnings evaluates every allowance (seeded and catalog-discovered) for
+// the current month and returns those at or above the warn threshold. A
+// failure never fails the job: it is returned as the limit_check_error text
+// (and logged), with the warnings that could still be computed.
+func (d Deps) limitWarnings(ctx context.Context, now time.Time) ([]limits.Warning, *string) {
+	out := []limits.Warning{}
+	if d.Store == nil {
+		msg := "Limits cannot be checked: no store."
+		return out, &msg
+	}
+	lim, err := d.evaluateLimits(ctx, isoweek.Of(now), now, true)
+	if err != nil {
+		if d.Logger != nil {
+			d.Logger.ErrorContext(ctx, "jobs.limit_check", slog.String("error", err.Error()))
+		}
+		msg := "Limits could not be evaluated: " + err.Error()
+		return out, &msg
+	}
+	alerted, err := store.GetSettingsWithPrefix(ctx, d.Store.DB, limits.AlertedSettingPrefix)
+	if err != nil {
+		msg := "Limits could not be checked: " + err.Error()
+		return out, &msg
+	}
+	update := map[string]string{}
+	for _, e := range lim.Limits {
+		if e.Stub || e.Used == nil || e.Projected == nil || e.Pct == nil || !limits.Warns(e.Level) {
+			continue
+		}
+		st := limits.Status{ID: e.ID, Used: *e.Used, Projected: *e.Projected, Allowance: e.Allowance, Pct: *e.Pct, Level: e.Level}
+		w := limits.NewWarning(e.ID, e.Service, e.Label, e.Unit, lim.Month, e.Source, st, lim.WarnPct, e.BilledCost, d.Config.Currency)
+		key := limits.AlertedSettingPrefix + e.ID
+		if limits.ShouldAlert(alerted[key], lim.Month, e.Level) {
+			w.Alerted = true
+			update[key] = lim.Month + ":" + e.Level
+		}
+		out = append(out, w)
+	}
+	if len(update) > 0 {
+		if err := store.PutSettings(ctx, d.Store.DB, update, now); err != nil && d.Logger != nil {
+			d.Logger.ErrorContext(ctx, "jobs.limit_check.store", slog.String("error", err.Error()))
+		}
+	}
+	return out, lim.FreeTierError
 }
 
 // storeSpendCheck keeps the run (and its breaches) for the Summary page. A

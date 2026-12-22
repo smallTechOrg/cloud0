@@ -48,6 +48,9 @@ type Deps struct {
 	// Jobs wires /api/jobs/* (Cloud Scheduler, Google OIDC auth, outside the
 	// Zer0 sign-in gate); nil or CLOUD0_JOBS_* unset answers 503 jobs_not_configured.
 	Jobs *JobsDeps
+	// FreeTier discovers catalog free tiers for GET /limits and the daily
+	// limit check; nil leaves them out (free_tier_error says so).
+	FreeTier *FreeTierDeps
 	// CloudRun reports broken Cloud Run services and jobs for GET /summary;
 	// nil makes that check "unknown".
 	CloudRun runhealth.Source

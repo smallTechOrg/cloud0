@@ -525,6 +525,11 @@ export interface LimitStatus {
   week_used: number | null;
   stub: boolean;
   reason: string | null;
+  /** "allowance": seeded, editable; "catalog": free tier discovered from the Cloud Billing catalog (read-only). */
+  source?: 'allowance' | 'catalog';
+  editable?: boolean;
+  /** Catalog rows: the month's gross cost of the SKU so far. */
+  billed_cost?: number | null;
 }
 
 export interface LimitsResponse {
@@ -536,6 +541,8 @@ export interface LimitsResponse {
   updated_at: Timestamp | null;
   generated_at: Timestamp;
   limits: LimitStatus[];
+  /** Why discovered free tiers are missing or incomplete. */
+  free_tier_error?: string | null;
 }
 
 /** At least one key. Allowances are finite numbers >= 0 keyed by allowance id; warn_pct in (0, 100]. */

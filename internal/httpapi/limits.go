@@ -3,12 +3,17 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"math"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/smallTechOrg/cloud0/internal/billing"
 	"github.com/smallTechOrg/cloud0/internal/costtable"
+	"github.com/smallTechOrg/cloud0/internal/freetier"
 	"github.com/smallTechOrg/cloud0/internal/gcpsource"
 	"github.com/smallTechOrg/cloud0/internal/isoweek"
 	"github.com/smallTechOrg/cloud0/internal/limits"
@@ -30,7 +35,23 @@ type limitEntry struct {
 	WeekUsed         *float64 `json:"week_used"`
 	Stub             bool     `json:"stub"`
 	Reason           *string  `json:"reason"`
+	// Source is "allowance" for the editable seeded allowances and "catalog"
+	// for free tiers discovered from the Cloud Billing catalog (read-only).
+	Source   string `json:"source"`
+	Editable bool   `json:"editable"`
+	// BilledCost is the month's gross cost of the SKU (catalog rows only):
+	// what the usage beyond the free tier has cost so far.
+	BilledCost *float64 `json:"billed_cost"`
 }
+
+// FreeTierDeps discovers the catalog free tiers (package freetier).
+type FreeTierDeps struct {
+	Usage   freetier.UsageFetcher
+	Catalog freetier.Catalog
+}
+
+// CatalogLimitPrefix starts the id of every discovered free-tier row.
+const CatalogLimitPrefix = "sku/"
 
 type limitsResponse struct {
 	Week        string       `json:"week"`
@@ -41,6 +62,9 @@ type limitsResponse struct {
 	UpdatedAt   *time.Time   `json:"updated_at"`
 	GeneratedAt time.Time    `json:"generated_at"`
 	Limits      []limitEntry `json:"limits"`
+	// FreeTierError explains why discovered free tiers are missing or
+	// incomplete; null when discovery ran fully (or was not requested).
+	FreeTierError *string `json:"free_tier_error"`
 }
 
 // weekMetrics loads (and caches) the rows of a week's latest metric snapshot.
@@ -78,9 +102,10 @@ func limitMonth(week isoweek.Week, now time.Time) monthcost.Month {
 }
 
 // evaluateLimits computes every allowance's status for the week (spec/api.md
-// → GET /limits). It is shared by the limits endpoints and the metric cells'
-// limit_level.
-func (d Deps) evaluateLimits(ctx context.Context, week isoweek.Week, now time.Time) (limitsResponse, error) {
+// → GET /limits). It is shared by the limits endpoints, the daily limit check
+// and the metric cells' limit_level. withFreeTier adds the free tiers
+// discovered from the billing export and catalog (a BigQuery job, cached).
+func (d Deps) evaluateLimits(ctx context.Context, week isoweek.Week, now time.Time, withFreeTier bool) (limitsResponse, error) {
 	settings, err := store.GetSettingsWithPrefix(ctx, d.Store.DB, limits.SettingPrefix)
 	if err != nil {
 		return limitsResponse{}, err
@@ -121,7 +146,7 @@ func (d Deps) evaluateLimits(ctx context.Context, week isoweek.Week, now time.Ti
 	}
 	for i, a := range allowances {
 		e := limitEntry{ID: a.ID, Service: a.Service, Label: a.Label, Unit: a.Unit, Allowance: a.Monthly,
-			DefaultAllowance: defaults[i].Monthly, Stub: a.Stub}
+			DefaultAllowance: defaults[i].Monthly, Stub: a.Stub, Source: "allowance", Editable: !a.Stub}
 		if !a.Stub && a.Reason != "" {
 			note := a.Reason
 			e.Reason = &note
@@ -160,7 +185,63 @@ func (d Deps) evaluateLimits(ctx context.Context, week isoweek.Week, now time.Ti
 		e.Used, e.Projected, e.Pct, e.Level = &st.Used, &st.Projected, &st.Pct, st.Level
 		resp.Limits = append(resp.Limits, e)
 	}
+	if withFreeTier {
+		d.appendFreeTiers(ctx, &resp, window, now, warn)
+	}
 	return resp, nil
+}
+
+// freeTierReason is the note on every discovered row.
+const freeTierReason = "free tier from the Cloud Billing catalog; billing-account total from the billing export"
+
+// appendFreeTiers adds one read-only row per SKU with a catalog free tier
+// used in the month. Failures never fail the response: they are reported in
+// free_tier_error.
+func (d Deps) appendFreeTiers(ctx context.Context, resp *limitsResponse, window gcpsource.Window, now time.Time, warn float64) {
+	if d.FreeTier == nil || d.FreeTier.Usage == nil || d.FreeTier.Catalog == nil {
+		msg := "Free tiers are not discovered on this server (no BigQuery or Cloud Billing client)."
+		resp.FreeTierError = &msg
+		return
+	}
+	end := window.End
+	if now.Before(end) {
+		end = now
+	}
+	if !end.After(window.Start) {
+		return
+	}
+	res, err := freetier.Discover(ctx, d.FreeTier.Usage, d.FreeTier.Catalog, window.Start, end)
+	if err != nil {
+		msg := "Free tiers could not be discovered: " + billing.Classify(err).Message
+		resp.FreeTierError = &msg
+		if d.Logger != nil {
+			d.Logger.ErrorContext(ctx, "limits.free_tier", slog.String("error", err.Error()))
+		}
+		return
+	}
+	if len(res.CatalogErrors) > 0 {
+		names := make([]string, 0, len(res.CatalogErrors))
+		for n, e := range res.CatalogErrors {
+			names = append(names, n)
+			if d.Logger != nil {
+				d.Logger.ErrorContext(ctx, "limits.free_tier.catalog", slog.String("service", n), slog.String("error", e.Error()))
+			}
+		}
+		sort.Strings(names)
+		msg := "The Cloud Billing catalog could not be read for: " + strings.Join(names, ", ") + "; their free tiers are missing."
+		resp.FreeTierError = &msg
+	}
+	reason := freeTierReason
+	for _, a := range res.Allowances {
+		al := limits.Allowance{ID: CatalogLimitPrefix + a.SKUID, Monthly: a.Free}
+		st := limits.Evaluate(al, limits.Usage{MonthToDate: a.Usage}, window, now, warn)
+		e := limitEntry{ID: al.ID, Service: a.Service, Label: a.SKU, Unit: a.PricingUnit, Allowance: a.Free,
+			DefaultAllowance: a.Free, Reason: &reason, Source: "catalog"}
+		cost := math.Round(a.Cost*100) / 100
+		e.BilledCost = &cost
+		e.Used, e.Projected, e.Pct, e.Level = &st.Used, &st.Projected, &st.Pct, st.Level
+		resp.Limits = append(resp.Limits, e)
+	}
 }
 
 func (d Deps) handleGetLimits(w http.ResponseWriter, r *http.Request) *APIError {
@@ -169,7 +250,7 @@ func (d Deps) handleGetLimits(w http.ResponseWriter, r *http.Request) *APIError 
 	if aerr != nil {
 		return aerr
 	}
-	resp, err := d.evaluateLimits(r.Context(), week, now)
+	resp, err := d.evaluateLimits(r.Context(), week, now, true)
 	if err != nil {
 		return ErrInternal(err)
 	}
@@ -222,7 +303,7 @@ func (d Deps) handlePutLimits(w http.ResponseWriter, r *http.Request) *APIError 
 	if err := store.PutSettings(ctx, d.Store.DB, update, now); err != nil {
 		return ErrInternal(err)
 	}
-	resp, err := d.evaluateLimits(ctx, week, now)
+	resp, err := d.evaluateLimits(ctx, week, now, true)
 	if err != nil {
 		return ErrInternal(err)
 	}

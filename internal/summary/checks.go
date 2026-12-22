@@ -292,6 +292,9 @@ func SpendIncreases(run *SpendRun, now time.Time) Check {
 			word = f.Period
 		}
 		detail := fmt.Sprintf("%s +%.1f%%: %s vs %s", word, f.IncreasePct, Money(f.Current, f.Currency), Money(f.Previous, f.Currency))
+		if f.New {
+			detail = fmt.Sprintf("%s new spend: %s vs none", word, Money(f.Current, f.Currency))
+		}
 		if len(f.WindowStart) >= 10 {
 			detail += " (from " + f.WindowStart[:10] + ")"
 		}

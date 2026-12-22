@@ -96,7 +96,7 @@ func (d Deps) handleMetricsTable(w http.ResponseWriter, r *http.Request) *APIErr
 		if ok {
 			errRows = rows
 		}
-		lim, err := d.evaluateLimits(ctx, week, now)
+		lim, err := d.evaluateLimits(ctx, week, now, false)
 		if err != nil {
 			return ErrInternal(err)
 		}
