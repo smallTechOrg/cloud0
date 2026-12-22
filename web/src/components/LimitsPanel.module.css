@@ -196,3 +196,11 @@
     background-position: -200% 0;
   }
 }
+
+.serviceRow th {
+  text-align: left;
+  font-weight: 600;
+  padding-top: 0.75rem;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}

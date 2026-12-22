@@ -41,11 +41,6 @@ func TestDefaults_SeedsSheetValuesWithStableIDs(t *testing.T) {
 		"cloudrun_memory_gib_s": 360000,
 		"cloudrun_egress_gb":    1,
 		"logging_gb":            50,
-		"disk_throughput_gib":   50,
-		"groq_llama4_scout_rpm": 30,
-		"groq_llama4_scout_rpd": 1000,
-		"groq_llama4_scout_tpm": 30000,
-		"groq_llama4_scout_tpd": 500000,
 	}
 	got := Defaults()
 	if len(got) != len(want) {
@@ -74,11 +69,6 @@ func TestDefaults_SeedsSheetValuesWithStableIDs(t *testing.T) {
 			}
 		} else if a.MetricGroup == "" || a.MetricKey == "" {
 			t.Errorf("%s: non-stub row needs group/key", a.ID)
-		}
-	}
-	for _, id := range []string{"disk_throughput_gib", "groq_llama4_scout_rpm", "groq_llama4_scout_rpd", "groq_llama4_scout_tpm", "groq_llama4_scout_tpd"} {
-		if !mustDefault(t, id).Stub {
-			t.Errorf("%s should be a stub row", id)
 		}
 	}
 	gcs := mustDefault(t, "gcs_storage_gb_month")
@@ -188,7 +178,7 @@ func TestEvaluate_ZeroAllowanceDoesNotDivideByZero(t *testing.T) {
 }
 
 func TestEvaluate_StubRowsAreStubLevel(t *testing.T) {
-	a := mustDefault(t, "groq_llama4_scout_rpm")
+	a := Allowance{ID: "stub_x", Service: "S", Label: "L", Unit: "u", Monthly: 30, Stub: true, Reason: "not measured yet"}
 	s := Evaluate(a, Usage{MonthToDate: 999}, oct, oct.Start.Add(240*time.Hour), 80)
 	if s.Level != LevelStub || s.Allowance != 30 || s.Used != 0 || s.Projected != 0 || s.Pct != 0 {
 		t.Fatalf("stub status: %+v", s)
@@ -200,7 +190,7 @@ func TestNoData_ReportsNoDataLevel(t *testing.T) {
 	if s.Level != LevelNoData || s.Allowance != 50 || s.ID != "logging_gb" {
 		t.Fatalf("no-data status: %+v", s)
 	}
-	if NoData(mustDefault(t, "disk_throughput_gib")).Level != LevelStub {
+	if NoData(Allowance{ID: "stub_x", Stub: true}).Level != LevelStub {
 		t.Fatal("NoData on a stub row must stay stub")
 	}
 }
@@ -294,7 +284,7 @@ func TestUsageFromRows_FalseWhenNoValue(t *testing.T) {
 }
 
 func TestUsageFromRows_StubAlwaysFalse(t *testing.T) {
-	a := mustDefault(t, "disk_throughput_gib")
+	a := Allowance{ID: "stub_x", Stub: true, MetricGroup: gcpsource.GroupLogging, MetricKey: gcpsource.MLoggingGB}
 	rows := []gcpsource.MetricRow{{Group: a.MetricGroup, Cells: map[string]gcpsource.Cell{a.MetricKey: cell(3)}}}
 	if _, ok := UsageFromRows(rows, a); ok {
 		t.Fatal("stub allowance must never report usage")

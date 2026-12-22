@@ -226,3 +226,25 @@ func weekOf(t *testing.T, s string) isoweek.Week {
 	}
 	return w
 }
+
+func TestSortLimits_GroupsByServiceHighestPercentFirst(t *testing.T) {
+	p := func(v float64) *float64 { return &v }
+	es := []limitEntry{
+		{ID: "gcs_a", Service: "Cloud Storage", Label: "A", Pct: p(40)},
+		{ID: "log", Service: "Cloud Logging", Label: "Ingest", Pct: p(8)},
+		{ID: "gcs_b", Service: "Cloud Storage", Label: "B", Pct: p(205)},
+		{ID: "mon_up", Service: "Cloud Monitoring", Label: "Uptime", Pct: p(150)},
+		{ID: "gcs_nd", Service: "Cloud Storage", Label: "C", Pct: nil},
+		{ID: "mon_mv", Service: "Cloud Monitoring", Label: "Metric volume", Pct: p(10)},
+		{ID: "run_nd", Service: "Cloud Run", Label: "Egress", Pct: nil},
+	}
+	sortLimits(es)
+	var got []string
+	for _, e := range es {
+		got = append(got, e.ID)
+	}
+	want := "gcs_b gcs_a gcs_nd mon_up mon_mv log run_nd"
+	if strings.Join(got, " ") != want {
+		t.Errorf("order = %s, want %s", strings.Join(got, " "), want)
+	}
+}

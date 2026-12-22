@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useState } from 'react';
 import { getLimits, putLimits, toApiError } from '@/lib/api';
 import { downloadTextFile } from '@/lib/csv';
 import { formatTimestamp } from '@/lib/format';
@@ -119,7 +119,7 @@ export function LimitsView({ data, onSave, initialEdit = null, initialWarn = nul
       <div className={tableStyles.scroller}>
         <table className={tableStyles.table} data-testid="limits-table">
           <caption className={tableStyles.caption}>
-            Free-tier allowances vs month-to-date usage (seeded allowances, then every free tier found in the Cloud Billing catalog for SKUs used this month) · ok &lt; warn %, near ≥ warn %, over ≥ 100 % · a daily check alerts once at near and once at over · weekly figure for {data.week}.
+            Free-tier allowances vs month-to-date usage (seeded allowances plus every free tier found in the Cloud Billing catalog for SKUs used this month), grouped by service, highest % first · ok &lt; warn %, near ≥ warn %, over ≥ 100 % · a daily check alerts once at near and once at over · weekly figure for {data.week}.
           </caption>
           <thead>
             <tr>
@@ -144,14 +144,22 @@ export function LimitsView({ data, onSave, initialEdit = null, initialWarn = nul
             </tr>
           </thead>
           <tbody>
-            {data.limits.map((l) => {
+            {data.limits.map((l, i) => {
               const editing = edit?.id === l.id;
               const tone = levelTone(l.level);
+              const newService = i === 0 || data.limits[i - 1]!.service !== l.service;
               return (
-                <tr key={l.id} className={`${tableStyles.row} ${l.stub ? styles.stubRow : ''}`} data-testid={`limit-row-${l.id}`} data-level={l.level} data-stub={l.stub || undefined}>
+                <Fragment key={l.id}>
+                {newService ? (
+                  <tr className={styles.serviceRow} data-testid={`limits-service-${l.service}`}>
+                    <th scope="rowgroup" colSpan={8}>
+                      {l.service}
+                    </th>
+                  </tr>
+                ) : null}
+                <tr className={`${tableStyles.row} ${l.stub ? styles.stubRow : ''}`} data-testid={`limit-row-${l.id}`} data-level={l.level} data-stub={l.stub || undefined}>
                   <th scope="row" className={tableStyles.weekCell}>
                     <div className={tableStyles.weekId}>{l.label}</div>
-                    <div className={tableStyles.weekMeta}>{l.service}</div>
                     {l.reason ? (
                       <div className={styles.reason} data-testid={`limit-reason-${l.id}`}>
                         {l.reason}
@@ -227,6 +235,7 @@ export function LimitsView({ data, onSave, initialEdit = null, initialWarn = nul
                   </td>
                   <td className={tableStyles.num}>{formatQuantity(l.week_used)}</td>
                 </tr>
+                </Fragment>
               );
             })}
           </tbody>

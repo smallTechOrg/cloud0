@@ -8,6 +8,7 @@ import (
 	"github.com/smallTechOrg/cloud0/internal/costtable"
 	"github.com/smallTechOrg/cloud0/internal/gcpsource"
 	"github.com/smallTechOrg/cloud0/internal/isoweek"
+	"github.com/smallTechOrg/cloud0/internal/limits"
 	"github.com/smallTechOrg/cloud0/internal/store"
 )
 
@@ -104,7 +105,7 @@ func (d Deps) handleMetricsTable(w http.ResponseWriter, r *http.Request) *APIErr
 		for _, l := range lim.Limits {
 			byID[l.ID] = l.Level
 		}
-		for _, a := range limitAllowances() {
+		for _, a := range limits.Defaults() {
 			if lv := byID[a.ID]; !a.Stub && (lv == "ok" || lv == "near" || lv == "over") {
 				levels[a.MetricGroup+"/"+a.MetricKey] = lv
 			}

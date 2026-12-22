@@ -51,8 +51,6 @@ type Allowance struct {
 // SettingKey returns the settings key for an allowance id.
 func SettingKey(id string) string { return SettingPrefix + id }
 
-const groqModel = "meta-llama/llama-4-scout-17b-16e-instruct"
-
 var defaults = []Allowance{
 	{ID: "gcs_storage_gb_month", Service: "Cloud Storage", Label: "Storage", Unit: "GB-month", Monthly: 5,
 		MetricGroup: gcpsource.GroupGCS, MetricKey: gcpsource.MStorageGBMonth},
@@ -76,20 +74,11 @@ var defaults = []Allowance{
 		MetricGroup: gcpsource.GroupCloudRun, MetricKey: gcpsource.MEgressInterGB},
 	{ID: "logging_gb", Service: "Cloud Logging", Label: "Log ingestion", Unit: "GB", Monthly: 50,
 		MetricGroup: gcpsource.GroupLogging, MetricKey: gcpsource.MLoggingGB},
-	{ID: "disk_throughput_gib", Service: "Compute Engine", Label: "Disk throughput", Unit: "GiB", Monthly: 50,
-		Stub: true, Reason: "no disk-throughput metric is collected yet"},
-	{ID: "groq_llama4_scout_rpm", Service: "Groq", Label: groqModel + " requests/minute", Unit: "requests/min", Monthly: 30,
-		Stub: true, Reason: "Groq usage arrives in Phase 4"},
-	{ID: "groq_llama4_scout_rpd", Service: "Groq", Label: groqModel + " requests/day", Unit: "requests/day", Monthly: 1000,
-		Stub: true, Reason: "Groq usage arrives in Phase 4"},
-	{ID: "groq_llama4_scout_tpm", Service: "Groq", Label: groqModel + " tokens/minute", Unit: "tokens/min", Monthly: 30000,
-		Stub: true, Reason: "Groq usage arrives in Phase 4"},
-	{ID: "groq_llama4_scout_tpd", Service: "Groq", Label: groqModel + " tokens/day", Unit: "tokens/day", Monthly: 500000,
-		Stub: true, Reason: "Groq usage arrives in Phase 4"},
 }
 
-// Defaults returns a fresh copy of the sheet's seeded allowances, in
-// Limits-tab order. (Groq rows carry per-minute/per-day quotas in Monthly.)
+// Defaults returns a fresh copy of the seeded allowances. Free tiers with a
+// catalog price tier are discovered instead (package freetier); these rows
+// cover the ones measured from metrics or granted as credits.
 func Defaults() []Allowance {
 	out := make([]Allowance, len(defaults))
 	copy(out, defaults)

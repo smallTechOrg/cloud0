@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/smallTechOrg/cloud0/internal/billing"
-	"github.com/smallTechOrg/cloud0/internal/costtable"
 	"github.com/smallTechOrg/cloud0/internal/freetier"
 	"github.com/smallTechOrg/cloud0/internal/gcpsource"
 	"github.com/smallTechOrg/cloud0/internal/isoweek"
@@ -188,7 +187,42 @@ func (d Deps) evaluateLimits(ctx context.Context, week isoweek.Week, now time.Ti
 	if withFreeTier {
 		d.appendFreeTiers(ctx, &resp, window, now, warn)
 	}
+	sortLimits(resp.Limits)
 	return resp, nil
+}
+
+// entryPct is the row's projected share of its allowance; rows without one
+// (no data, stub) sort last.
+func entryPct(e limitEntry) float64 {
+	if e.Pct == nil {
+		return -1
+	}
+	return *e.Pct
+}
+
+// sortLimits groups the rows by service, the service with the highest
+// projected % first, and orders each service's rows by projected %, highest
+// first (rows without a % last, then by label).
+func sortLimits(es []limitEntry) {
+	top := map[string]float64{}
+	for _, e := range es {
+		if p, ok := top[e.Service]; !ok || entryPct(e) > p {
+			top[e.Service] = entryPct(e)
+		}
+	}
+	sort.SliceStable(es, func(i, j int) bool {
+		a, b := es[i], es[j]
+		if a.Service != b.Service {
+			if ta, tb := top[a.Service], top[b.Service]; ta != tb {
+				return ta > tb
+			}
+			return a.Service < b.Service
+		}
+		if pa, pb := entryPct(a), entryPct(b); pa != pb {
+			return pa > pb
+		}
+		return a.Label < b.Label
+	})
 }
 
 // freeTierReason is the note on every discovered row.
@@ -309,25 +343,4 @@ func (d Deps) handlePutLimits(w http.ResponseWriter, r *http.Request) *APIError 
 	}
 	writeJSON(w, http.StatusOK, resp)
 	return nil
-}
-
-// limitAllowances is the seeded catalogue minus vendor rows for vendors the
-// deployment does not track: Groq quotas appear only when
-// CLOUD0_VENDOR_COLUMNS has a "groq" column.
-func limitAllowances() []limits.Allowance {
-	tracked := map[string]bool{}
-	for _, c := range costtable.ColumnsFor(nil) {
-		if c.Kind == costtable.KindStub {
-			tracked[strings.TrimPrefix(c.Key, costtable.StubKeyPrefix)] = true
-		}
-	}
-	all := limits.Defaults()
-	out := all[:0]
-	for _, a := range all {
-		if a.Service == "Groq" && !tracked["groq"] {
-			continue
-		}
-		out = append(out, a)
-	}
-	return out
 }

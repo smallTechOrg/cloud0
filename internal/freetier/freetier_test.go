@@ -85,8 +85,8 @@ func TestDiscover(t *testing.T) {
 		{ServiceID: "MON", Service: "Cloud Monitoring", SKUID: "UP", SKU: "Monitoring Uptime Checks", PricingUnit: "count", Usage: 1071060, Cost: 1507.48},
 		{ServiceID: "MON", Service: "Cloud Monitoring", SKUID: "MV", SKU: "Metric Volume", PricingUnit: "mebibyte", Usage: 15},
 		{ServiceID: "RUN", Service: "Cloud Run", SKUID: "CPU", SKU: "Services CPU", PricingUnit: "second", Usage: 9999}, // paid from 0
-		{ServiceID: "MON", Service: "Cloud Monitoring", SKUID: "TS", SKU: "Time series billed count", Usage: 0},       // unused
-		{ServiceID: "SM", Service: "Secret Manager", SKUID: "ACC", SKU: "Secret access operations", Usage: 45187},     // catalog fails
+		{ServiceID: "MON", Service: "Cloud Monitoring", SKUID: "TS", SKU: "Time series billed count", Usage: 0},         // unused
+		{ServiceID: "SM", Service: "Secret Manager", SKUID: "ACC", SKU: "Secret access operations", Usage: 45187},       // catalog fails
 		{ServiceID: "", Service: "credits only", SKUID: "", Usage: 1},
 	}}
 	c := &fakeCatalog{

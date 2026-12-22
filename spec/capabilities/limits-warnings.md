@@ -28,7 +28,7 @@ Compares the week's (and month-to-date) usage against configurable free-tier all
 ## Business Rules
 - Monthly allowances are compared with month-to-date usage (calendar month, UTC) projected linearly to month end; weekly figures are shown alongside.
 - Status: `ok` < warn %, `near` ≥ warn %, `over` ≥ 100 %.
-- Groq RPM/RPD/TPM/TPD per model are listed as stub rows until Phase 4 supplies vendor data.
+- Rows are grouped by service (highest % first) and sorted by % within each service.
 - Allowances editable in the Limits tab; changes recorded with `updated_at`.
 
 ## Success Criteria
