@@ -35,14 +35,17 @@ type Options struct {
 // Finding is one breach: current spend rose more than ThresholdPct over the
 // previous period and is at least MinAmount.
 type Finding struct {
-	Message      string  `json:"message"`
-	Event        string  `json:"cloud0_event"`
-	Period       string  `json:"period"`
-	Project      string  `json:"project"`
-	Service      string  `json:"service"` // "" = project total
-	Current      float64 `json:"current"`
-	Previous     float64 `json:"previous"`
-	IncreasePct  float64 `json:"increase_pct"`
+	Message     string  `json:"message"`
+	Event       string  `json:"cloud0_event"`
+	Period      string  `json:"period"`
+	Project     string  `json:"project"`
+	Service     string  `json:"service"` // "" = project total
+	Current     float64 `json:"current"`
+	Previous    float64 `json:"previous"`
+	IncreasePct float64 `json:"increase_pct"` // 0 when New
+	// New marks spend that started this period: the previous period had none
+	// (e.g. a service that just left its free tier).
+	New          bool    `json:"new,omitempty"`
 	ThresholdPct float64 `json:"threshold_pct"`
 	Currency     string  `json:"currency"`
 	WindowStart  string  `json:"window_start"`
@@ -67,13 +70,21 @@ func sum(costs []DailyCost, w Window) map[key]float64 {
 }
 
 // Breach reports whether current exceeds previous by more than thresholdPct
-// and is at least minAmount. previous <= 0 is never a breach (no basis).
+// and is at least minAmount. previous <= 0 is never a breach here (no basis
+// for a percentage); NewSpend covers spend that starts from nothing.
 func Breach(current, previous, thresholdPct, minAmount float64) bool {
 	if previous <= 0 || current < minAmount {
 		return false
 	}
 	limit := previous * (1 + thresholdPct/100)
 	return current-limit > 1e-9*math.Max(1, previous)
+}
+
+// NewSpend reports spend that started this period: previous is nil (within
+// half a cent) and current reaches minAmount. With minAmount 0 there is no
+// sense of significant, so new spend is never reported.
+func NewSpend(current, previous, minAmount float64) bool {
+	return minAmount > 0 && math.Abs(previous) < 0.005 && current >= minAmount
 }
 
 // Evaluate compares every (project, service) and project total of each
@@ -96,18 +107,22 @@ func Evaluate(costs []DailyCost, windows []PeriodWindows, o Options) ([]Finding,
 		}
 		for k := range keys {
 			c, p := cur[k], prev[k]
-			if p <= 0 {
+			isNew := NewSpend(c, p, o.MinAmount)
+			if p <= 0 && !isNew {
 				continue
 			}
 			checked++
-			if !Breach(c, p, o.ThresholdPct, o.MinAmount) {
+			if !isNew && !Breach(c, p, o.ThresholdPct, o.MinAmount) {
 				continue
 			}
 			f := Finding{
 				Event: EventName, Period: pw.Period, Project: k.project, Service: k.service,
-				Current: round2(c), Previous: round2(p), IncreasePct: round1((c - p) / p * 100),
+				Current: round2(c), Previous: round2(p), New: isNew,
 				ThresholdPct: o.ThresholdPct, Currency: o.Currency,
 				WindowStart: pw.Current.Start.UTC().Format(time.RFC3339), WindowEnd: pw.Current.End.UTC().Format(time.RFC3339),
+			}
+			if !isNew {
+				f.IncreasePct = round1((c - p) / p * 100)
 			}
 			f.Message = message(f, pw)
 			findings = append(findings, f)
@@ -115,6 +130,9 @@ func Evaluate(costs []DailyCost, windows []PeriodWindows, o Options) ([]Finding,
 	}
 	sort.SliceStable(findings, func(i, j int) bool {
 		a, b := findings[i], findings[j]
+		if a.New != b.New {
+			return a.New
+		}
 		if a.IncreasePct != b.IncreasePct {
 			return a.IncreasePct > b.IncreasePct
 		}
@@ -142,6 +160,11 @@ func message(f Finding, pw PeriodWindows) string {
 	subject := "Total spend in " + f.Project
 	if f.Service != "" {
 		subject = "Spend on " + f.Service + " in " + f.Project
+	}
+	if f.New {
+		return fmt.Sprintf("%s started %s: %s %s vs none (%s vs %s)",
+			subject, periodPhrase[f.Period], FormatMoney(f.Current), f.Currency,
+			windowLabel(pw.Period, pw.Current), windowLabel(pw.Period, pw.Previous))
 	}
 	return fmt.Sprintf("%s rose %.1f%% %s: %s %s vs %s %s (%s vs %s)",
 		subject, f.IncreasePct, periodPhrase[f.Period],

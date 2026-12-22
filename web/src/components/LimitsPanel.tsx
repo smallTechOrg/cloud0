@@ -106,6 +106,11 @@ export function LimitsView({ data, onSave, initialEdit = null, initialWarn = nul
         </span>
         <span className={styles.muted}>{data.updated_at ? `Allowances updated ${formatTimestamp(data.updated_at)}` : 'Allowances at defaults'}</span>
       </div>
+      {data.free_tier_error ? (
+        <p className={styles.error} role="status" data-testid="limits-free-tier-error">
+          {data.free_tier_error}
+        </p>
+      ) : null}
       {warn.error ? (
         <p className={styles.error} role="alert" data-testid="limits-warn-error">
           {errorText(warn.error)}
@@ -114,7 +119,7 @@ export function LimitsView({ data, onSave, initialEdit = null, initialWarn = nul
       <div className={tableStyles.scroller}>
         <table className={tableStyles.table} data-testid="limits-table">
           <caption className={tableStyles.caption}>
-            Free-tier allowances vs month-to-date usage · ok &lt; warn %, near ≥ warn %, over ≥ 100 % · weekly figure for {data.week}.
+            Free-tier allowances vs month-to-date usage (seeded allowances, then every free tier found in the Cloud Billing catalog for SKUs used this month) · ok &lt; warn %, near ≥ warn %, over ≥ 100 % · a daily check alerts once at near and once at over · weekly figure for {data.week}.
           </caption>
           <thead>
             <tr>
@@ -152,6 +157,11 @@ export function LimitsView({ data, onSave, initialEdit = null, initialWarn = nul
                         {l.reason}
                       </div>
                     ) : null}
+                    {l.billed_cost ? (
+                      <div className={styles.reason} data-testid={`limit-billed-${l.id}`}>
+                        billed so far this month: {formatQuantity(l.billed_cost)}
+                      </div>
+                    ) : null}
                   </th>
                   <td>{l.unit}</td>
                   <td className={tableStyles.num} data-testid={`limit-used-${l.id}`}>
@@ -181,7 +191,7 @@ export function LimitsView({ data, onSave, initialEdit = null, initialWarn = nul
                     ) : (
                       <span className={styles.allowance}>
                         {formatQuantity(l.allowance)}
-                        {!l.stub ? (
+                        {!l.stub && l.editable !== false ? (
                           <button
                             type="button"
                             className={tableStyles.link}

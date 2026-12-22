@@ -418,13 +418,19 @@ Query: `week` (default `default_week`). 200:
   "warn_pct": 80, "updated_at": "2026-10-26T09:00:00Z", "generated_at": "2026-10-26T09:00:00Z",
   "limits": [
     {"id": "logging_gb", "service": "Cloud Logging", "label": "Log ingestion", "unit": "GB",
-     "allowance": 50, "default_allowance": 50, "used": 21.5, "projected": 28.3, "pct": 56.6, "level": "ok", "week_used": 5.1, "stub": false, "reason": null}
-  ]
+     "allowance": 50, "default_allowance": 50, "used": 21.5, "projected": 28.3, "pct": 56.6, "level": "ok", "week_used": 5.1, "stub": false, "reason": null,
+     "source": "allowance", "editable": true, "billed_cost": null},
+    {"id": "sku/CA14-D3DE-E67F", "service": "Cloud Monitoring", "label": "Monitoring Uptime Checks", "unit": "count",
+     "allowance": 1000000, "default_allowance": 1000000, "used": 1071060, "projected": 1509221, "pct": 150.9, "level": "over", "week_used": null, "stub": false,
+     "reason": "free tier from the Cloud Billing catalog; billing-account total from the billing export", "source": "catalog", "editable": false, "billed_cost": 1507.48}
+  ],
+  "free_tier_error": null
 }
 ```
 - `limits` = `limits.Defaults()` in order (14 entries incl. stubs), allowance overridden via `limits.Apply(…, ParseOverrides(settings "limit."))`; `warn_pct` = the override or 80; `updated_at` = `store.LimitsUpdatedAt` (`null` if never saved).
 - `month` = the UTC calendar month containing the `week`'s Sunday, clamped to the current month. `used` (month to date) = sum of the allowance's metric over the **latest metric snapshots of every ISO week whose Monday is in that month, up to and including `week`** (each via `limits.UsageFromRows`; weeks without a snapshot or value contribute nothing). `week_used` = `limits.UsageFromRows` of the requested week's snapshot (`null` when none). `projected`, `pct`, `level` come from `limits.Evaluate(allowance, usage, month window, now, warn_pct)`; when no week yields a value: `level: "no data"`, `used`/`projected`/`pct`/`week_used` `null` (`limits.NoData`). Stubs: `level: "stub"`, `stub: true`, `reason` set, numbers `null`.
 - `level` ∈ `ok | near | over | stub | no data`.
+- **Discovered free tiers** (`source: "catalog"`, after the seeded rows, highest used share first): one read-only row (`editable: false`, `id` = `sku/<sku.id>`) per billing SKU used in the month that has a catalog free tier (package `freetier`). Usage = `SUM(usage.amount_in_pricing_units)` per SKU over the **whole billing export** for the month so far (no project filter: free tiers are per billing account); allowance = the Cloud Billing Catalog (`services.skus.list`) tiered rate's first paid tier start, when the tier from 0 is free (same unit as the export's pricing unit); `billed_cost` = the SKU's gross cost so far. `projected`/`pct`/`level` via `limits.Evaluate` as above; `week_used` `null`. Free tiers granted as credits (Cloud Run CPU/memory) are not tiers and stay in the seeded rows. Usage is cached 15 min and catalogs 24 h per instance. `free_tier_error` (string or `null`) explains missing rows: discovery not wired, the usage query failed (only seeded rows then), or some services' catalogs could not be read. `PUT /limits` accepts seeded ids only. `GET /metrics/table` does not run discovery.
 
 ### `PUT /api/v1/limits`
 Body (at least one key; both optional otherwise): `{"allowances": {"logging_gb": 75, "gcs_class_a_ops": 10000}, "warn_pct": 90}`. Each allowance is a finite JSON number ≥ 0 keyed by a known `limits.Allowance.ID`; `warn_pct` ∈ (0, 100]. The server builds settings `limit.<id>` / `limit.warn_pct`, validates the full merged set with `limits.ParseOverrides` (failure → `400 invalid_limit`, message names the key; nothing is saved), then `store.PutSettings`. Wrong JSON types / empty body → `400 invalid_request`. Stub allowances may be edited like any other. To reset an allowance, PUT its default. 200: the `GET /limits` body for `default_week` (optional query `week` honoured).
@@ -987,16 +993,16 @@ Scheduled job (Cloud Scheduler). **Not** under `/api/v1` and **not** behind Zer0
 
 Body (every field optional, ≤ 64 KiB, unknown keys rejected; empty body = defaults):
 ```json
-{"threshold_pct": 20, "min_amount": 100, "periods": ["day", "week", "month"]}
+{"threshold_pct": 20, "min_amount": 100, "periods": ["day", "week", "month"], "limits": true}
 ```
-`threshold_pct` 0 < x ≤ 10000 (default 20); `min_amount` ≥ 0 in the billing currency (default 0); `periods` a non-empty subset of `day|week|month` (default all three).
+`threshold_pct` 0 < x ≤ 10000 (default 20); `min_amount` ≥ 0 in the billing currency (default 0); `periods` a non-empty subset of `day|week|month` (default all three); `limits` (default true) also runs the free-tier limit check below.
 
 Windows (UTC, half-open, only settled data: usage before `settled_until` = start of the UTC day of `now − CLOUD0_SETTLE_HOURS`):
 - `day`: the last settled day vs the day before.
 - `week`: the last complete ISO week (Mon 00:00 → Mon 00:00) ending at or before `now − CLOUD0_SETTLE_HOURS` vs the ISO week before.
 - `month`: the settled days of that month so far vs the same number of days from the start of the previous month (clamped to its length). Skipped (`skipped_reason`) when no day of the month is settled yet.
 
-Net cost (cost + credits) from `CLOUD0_BILLING_EXPORT_TABLE`, bucketed by `usage_start_time`, projects in `CLOUD0_GCP_PROJECTS` only, one query per run. Compared per project total (`service: ""`) and per (project, `service.description`). A **breach** is `previous > 0 AND current > previous × (1 + threshold_pct/100) AND current ≥ min_amount`. Each breach is written as ONE JSON line to stdout (Cloud Logging entry, severity WARNING; alert on `jsonPayload.cloud0_event="spend_increase"`):
+Net cost (cost + credits) from `CLOUD0_BILLING_EXPORT_TABLE`, bucketed by `usage_start_time`, projects in `CLOUD0_GCP_PROJECTS` only, one query per run. Compared per project total (`service: ""`) and per (project, `service.description`). A **breach** is `previous > 0 AND current > previous × (1 + threshold_pct/100) AND current ≥ min_amount`. **New spend** is also a finding (`"new": true`, `increase_pct: 0`, message "… started day-on-day: X vs none"): `|previous| < 0.005 AND current ≥ min_amount AND min_amount > 0` — e.g. a service leaving its free tier (₹0 → ₹1,153). With `min_amount` 0 new spend is never reported. Each breach is written as ONE JSON line to stdout (Cloud Logging entry, severity WARNING; alert on `jsonPayload.cloud0_event="spend_increase"`):
 ```json
 {"severity": "WARNING", "message": "Spend on Cloud Run in proj-a rose 35.3% day-on-day: 1,234.00 INR vs 912.00 INR (2026-11-28 vs 2026-11-27)", "cloud0_event": "spend_increase", "period": "day", "project": "proj-a", "service": "Cloud Run", "current": 1234, "previous": 912, "increase_pct": 35.3, "threshold_pct": 20, "currency": "INR", "window_start": "2026-11-28T00:00:00Z", "window_end": "2026-11-29T00:00:00Z"}
 ```
@@ -1008,7 +1014,14 @@ Net cost (cost + credits) from `CLOUD0_BILLING_EXPORT_TABLE`, bucketed by `usage
  "findings": [{"message": "…", "cloud0_event": "spend_increase", "period": "day", "project": "proj-a", "service": "", "current": 1650, "previous": 1100, "increase_pct": 50, "threshold_pct": 20, "currency": "INR", "window_start": "…", "window_end": "…"}],
  "checked": 14}
 ```
-`findings` sorted by `increase_pct` desc (`[]` when none); `checked` = comparisons made (pairs with previous spend > 0).
+`findings` sorted new spend first, then by `increase_pct` desc (`[]` when none); `checked` = comparisons made (pairs with previous spend > 0, plus new spend).
+
+**Free-tier limit check** (unless `"limits": false`): evaluates `GET /limits` for the current week (seeded + discovered rows) and returns every row at `near`/`over` in `limit_warnings`; `limit_check_error` (string or `null`) says why rows are missing (it never fails the job). Each allowance is **logged once per level per month** — first `near`, then `over` (setting `alerted.limit.<id>` = `<month>:<level>`; `alerted: true` marks the ones logged by this run) — as one JSON line, severity WARNING, `cloud0_event="limit_warning"`:
+```json
+{"severity": "WARNING", "message": "Cloud Monitoring · Monitoring Uptime Checks: free tier used up in 2026-12 — 1,071,060 of 1,000,000 count (107%); usage beyond it is billed; projected 1,509,221 by month end; billed so far 1,507.48 INR",
+ "cloud0_event": "limit_warning", "limit_id": "sku/CA14-D3DE-E67F", "service": "Cloud Monitoring", "label": "Monitoring Uptime Checks", "unit": "count", "month": "2026-12", "level": "over",
+ "used": 1071060, "projected": 1509221, "allowance": 1000000, "used_pct": 107.1, "pct": 150.9, "warn_pct": 80, "source": "catalog", "billed_cost": 1507.48, "currency": "INR", "alerted": true}
+```
 
 Every successful run is also stored (table `spend_check_runs`, migration 0007: the run's settings, `checked` and its `findings` as JSON; the newest 60 runs are kept) so `GET /api/v1/summary` can show the latest run's breaches. A failure to store is logged and does not fail the job.
 

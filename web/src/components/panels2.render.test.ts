@@ -79,6 +79,20 @@ describe('LimitsView', () => {
     expect(html).toContain('limit-input-logging_gb');
     expect(html).toContain('invalid_limit — limit.logging_gb must be &gt;= 0 Use a non-negative number.');
   });
+  it('discovered catalog rows are read-only and show what they cost; discovery errors are shown', () => {
+    const catalogRow = {
+      ...limitsFixture.limits[0]!, id: 'sku/CA14-D3DE-E67F', service: 'Cloud Monitoring', label: 'Monitoring Uptime Checks',
+      unit: 'count', allowance: 1000000, default_allowance: 1000000, used: 1071060, projected: 1500000, pct: 150,
+      level: 'over' as const, week_used: null, stub: false, reason: 'free tier from the Cloud Billing catalog',
+      source: 'catalog' as const, editable: false, billed_cost: 1507.48,
+    };
+    const html = limits({ data: { ...limitsFixture, limits: [...limitsFixture.limits, catalogRow], free_tier_error: 'The Cloud Billing catalog could not be read for: Secret Manager' } });
+    expect(html).toContain('limit-row-sku/CA14-D3DE-E67F');
+    expect(html).not.toContain('limit-edit-sku/CA14-D3DE-E67F');
+    expect(html).toContain('billed so far this month: 1,507.48');
+    expect(html).toContain('limits-free-tier-error');
+    expect(html).toContain('could not be read for: Secret Manager');
+  });
   it('renders the warn-percent error', () => {
     const html = limits({ initialWarn: { draft: '0', error: { code: 'invalid_limit', message: 'warn_pct out of range', hint: null } } });
     expect(html).toContain('limits-warn-error');

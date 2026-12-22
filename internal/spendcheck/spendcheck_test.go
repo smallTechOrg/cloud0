@@ -136,25 +136,53 @@ func TestBreach(t *testing.T) {
 	}
 }
 
+func TestNewSpend(t *testing.T) {
+	cases := []struct {
+		cur, prev, min float64
+		want           bool
+	}{
+		{1153, 0, 100, true},    // left the free tier: ₹0 → ₹1,153
+		{100, 0, 100, true},     // min_amount is inclusive
+		{99, 0, 100, false},     // below min_amount
+		{500, 0.004, 100, true}, // rounding dust counts as none
+		{500, 0.01, 100, false}, // real previous spend: Breach decides
+		{500, -3, 100, false},   // credits-only previous: no basis
+		{500, 0, 0, false},      // no min_amount: no sense of significant
+	}
+	for _, c := range cases {
+		if got := NewSpend(c.cur, c.prev, c.min); got != c.want {
+			t.Errorf("NewSpend(%v,%v,%v) = %v, want %v", c.cur, c.prev, c.min, got, c.want)
+		}
+	}
+}
+
 func TestEvaluateTotalsAndServices(t *testing.T) {
 	ws := Windows(ts("2026-11-30T10:00:00Z"), 0, []string{PeriodDay})
 	cur, prev := day("2026-11-29"), day("2026-11-28")
 	costs := []DailyCost{
 		{prev, "proj-a", "Cloud Run", 100}, {cur, "proj-a", "Cloud Run", 150}, // +50 %
 		{prev, "proj-a", "Compute Engine", 1000}, {cur, "proj-a", "Compute Engine", 1000}, // flat
-		{cur, "proj-a", "Gemini API", 500},                                  // new: no previous → not compared
+		{cur, "proj-a", "Gemini API", 500},                                  // new: no previous → new spend
 		{prev, "proj-b", "Cloud Run", 10}, {cur, "proj-b", "Cloud Run", 30}, // +200 % but < min
 		{day("2026-11-20"), "proj-a", "Cloud Run", 9999}, // outside both windows
 	}
 	f, checked := Evaluate(costs, ws, Options{ThresholdPct: 20, MinAmount: 100, Currency: "INR"})
-	// compared: a/Cloud Run, a/Compute, a total, b/Cloud Run, b total = 5
-	if checked != 5 {
+	// compared: a/Cloud Run, a/Compute, a/Gemini (new), a total, b/Cloud Run, b total = 6
+	if checked != 6 {
 		t.Errorf("checked = %d", checked)
 	}
-	// proj-a total: 1650 vs 1100 = +50 %; a/Cloud Run +50 %.
-	if len(f) != 2 {
+	// New spend first: a/Gemini 500 vs none. Then proj-a total 1650 vs 1100 = +50 %; a/Cloud Run +50 %.
+	if len(f) != 3 {
 		t.Fatalf("findings = %+v", f)
 	}
+	g := f[0]
+	if !g.New || g.Service != "Gemini API" || g.Current != 500 || g.Previous != 0 || g.IncreasePct != 0 {
+		t.Errorf("new spend finding = %+v", g)
+	}
+	if g.Message != "Spend on Gemini API in proj-a started day-on-day: 500.00 INR vs none (2026-11-29 vs 2026-11-28)" {
+		t.Errorf("new spend message = %q", g.Message)
+	}
+	f = f[1:]
 	for _, x := range f {
 		if x.Project != "proj-a" || x.IncreasePct != 50 || x.Period != "day" {
 			t.Errorf("finding %+v", x)

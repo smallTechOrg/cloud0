@@ -304,6 +304,7 @@ func serve() int {
 		Attribution: buildAttribution(ctx, cfg, logger, onClose),
 		Labeler:     buildLabeler(ctx, logger),
 		Jobs:        buildJobs(cfg, phase2.BigQuery, logger),
+		FreeTier:    buildFreeTier(ctx, cfg, phase2.BigQuery, logger),
 		CloudRun:    buildCloudRun(ctx, cfg, logger)}
 	srv := httpapi.New(deps)
 
