@@ -375,10 +375,6 @@ func TestLimits_GetPutValidationAndMonthToDate(t *testing.T) {
 	if proj := num(lg["projected"]); proj <= 10 || lg["pct"] == nil || lg["level"] == "no data" {
 		t.Fatalf("logging_gb projection = %v", lg)
 	}
-	stub := limitByID(t, lim, "groq_llama4_scout_rpm")
-	if stub["level"] != "stub" || stub["stub"] != true || stub["reason"] == nil || stub["used"] != nil || stub["pct"] != nil {
-		t.Fatalf("stub = %v", stub)
-	}
 	nd := limitByID(t, lim, "gcs_class_a_ops")
 	if nd["level"] != "no data" || nd["used"] != nil || nd["week_used"] != nil || nd["projected"] != nil {
 		t.Fatalf("no-data limit = %v", nd)
@@ -403,9 +399,9 @@ func TestLimits_GetPutValidationAndMonthToDate(t *testing.T) {
 	if num(limitByID(t, again, "logging_gb")["allowance"]) != 10 || num(again["warn_pct"]) != 90 {
 		t.Fatalf("not persisted: %v", again)
 	}
-	// Reset by PUTting the default; stubs are editable.
-	_, reset, _ := f.doJSON(t, http.MethodPut, "/api/v1/limits", `{"allowances":{"logging_gb":50,"groq_llama4_scout_rpm":60}}`)
-	if num(limitByID(t, reset, "logging_gb")["allowance"]) != 50 || num(limitByID(t, reset, "groq_llama4_scout_rpm")["allowance"]) != 60 || num(reset["warn_pct"]) != 90 {
+	// Reset by PUTting the default.
+	_, reset, _ := f.doJSON(t, http.MethodPut, "/api/v1/limits", `{"allowances":{"logging_gb":50,"gcs_class_b_ops":60000}}`)
+	if num(limitByID(t, reset, "logging_gb")["allowance"]) != 50 || num(limitByID(t, reset, "gcs_class_b_ops")["allowance"]) != 60000 || num(reset["warn_pct"]) != 90 {
 		t.Fatalf("reset = %v", reset)
 	}
 

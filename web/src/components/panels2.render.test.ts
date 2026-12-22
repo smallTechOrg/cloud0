@@ -72,6 +72,11 @@ describe('LimitsView', () => {
     expect(html).not.toContain('limit-edit-groq_llama4_scout_rpm');
     expect(html).toContain('limit-edit-logging_gb');
   });
+  it('shows one header row per service, before its first row', () => {
+    const html = limits();
+    const services = [...new Set(limitsFixture.limits.map((l) => l.service))];
+    for (const s of services) expect(html.split(`limits-service-${s}"`).length - 1).toBe(1);
+  });
   it('renders the inline server error under the edited row', () => {
     const html = limits({
       initialEdit: { id: 'logging_gb', draft: '-5', error: { code: 'invalid_limit', message: 'limit.logging_gb must be >= 0', hint: 'Use a non-negative number.' } },
