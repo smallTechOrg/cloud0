@@ -1,8 +1,6 @@
 package limits
 
 import (
-	"bytes"
-	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -52,22 +50,31 @@ func TestNewWarningMessages(t *testing.T) {
 	}
 }
 
-func TestWriteWarningLines(t *testing.T) {
-	var b bytes.Buffer
-	ws := []Warning{{Message: "m1", Event: WarningEvent, LimitID: "a"}, {Message: "m2", Event: WarningEvent, LimitID: "b"}}
-	if err := WriteWarningLines(&b, ws); err != nil {
-		t.Fatal(err)
+func TestAlertLines(t *testing.T) {
+	b := func(v float64) *float64 { return &v }
+	ws := []Warning{
+		{Message: "Secret Manager · Secret access operations: free tier used up…", Service: "Secret Manager", Label: "Secret access operations", Month: "2026-12", Level: LevelOver, UsedPct: 472, Pct: 664, BilledCost: b(10.31), Currency: "INR", Alerted: true},
+		{Message: "Cloud Run · Egress: free tier used up…", Service: "Cloud Run", Label: "Egress", Month: "2026-12", Level: LevelOver, UsedPct: 1269, Pct: 1785, BilledCost: b(86.52), Currency: "INR", Alerted: true},
+		{Message: "Compute Engine · External IP: on course…", Service: "Compute Engine", Label: "External IP", Month: "2026-12", Level: LevelNear, UsedPct: 70, Pct: 99, WarnPct: 80, Alerted: true},
+		{Message: "not new", Service: "Cloud Logging", Label: "Log storage", Month: "2026-12", Level: LevelOver, UsedPct: 120, Pct: 150},
 	}
-	lines := strings.Split(strings.TrimSpace(b.String()), "\n")
+	lines := AlertLines(ws)
 	if len(lines) != 2 {
-		t.Fatalf("lines = %q", lines)
+		t.Fatalf("lines = %+v", lines)
 	}
-	var m map[string]any
-	if err := json.Unmarshal([]byte(lines[0]), &m); err != nil {
-		t.Fatal(err)
+	over, near := lines[0], lines[1]
+	want := "Free tier used up in 2026-12 (2): Cloud Run · Egress 1269% used (billed 86.52 INR); Secret Manager · Secret access operations 472% used (billed 10.31 INR)"
+	if over.Kind != "free_tier_over" || over.Count != 2 || over.Message != want {
+		t.Errorf("over = %q\nwant %q", over.Message, want)
 	}
-	if m["severity"] != "WARNING" || m["cloud0_event"] != "limit_warning" || m["limit_id"] != "a" || m["message"] != "m1" {
-		t.Errorf("line = %v", m)
+	if over.Details != "- "+ws[1].Message+"\n- "+ws[0].Message {
+		t.Errorf("over details = %q", over.Details)
+	}
+	if near.Kind != "free_tier_near" || near.Count != 1 || near.Message != ws[2].Message {
+		t.Errorf("near = %+v", near)
+	}
+	if AlertLines(ws[3:]) != nil {
+		t.Error("a warning already alerted must give no line")
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/smallTechOrg/cloud0/internal/alertlog"
 	"github.com/smallTechOrg/cloud0/internal/billing"
 	"github.com/smallTechOrg/cloud0/internal/isoweek"
 	"github.com/smallTechOrg/cloud0/internal/limits"
@@ -88,16 +89,38 @@ type spendCheckBody struct {
 	ThresholdPct *float64 `json:"threshold_pct"`
 	MinAmount    *float64 `json:"min_amount"`
 	Periods      []string `json:"periods"`
+	// MinIncrease is the smallest rise in money that counts, per period
+	// (e.g. {"day": 100, "week": 200, "month": 300}); a missing period is 0.
+	MinIncrease map[string]float64 `json:"min_increase"`
 	// Limits (default true) also checks every free-tier allowance and logs a
 	// limit_warning line for each at or above the warn threshold.
 	Limits *bool `json:"limits"`
 }
 
-// spendCheckResponse is the spend check plus the free-tier limit check.
+// spendCheckResponse is the spend check plus the free-tier limit check, and
+// the alert lines this run logged (one per kind, only what is new).
 type spendCheckResponse struct {
 	spendcheck.Result
 	LimitWarnings   []limits.Warning `json:"limit_warnings"`
 	LimitCheckError *string          `json:"limit_check_error"`
+	Alerts          []alertlog.Line  `json:"alerts"`
+}
+
+func (b spendCheckBody) minIncrease() (map[string]float64, *APIError) {
+	if len(b.MinIncrease) == 0 {
+		return nil, nil
+	}
+	out := map[string]float64{}
+	for p, v := range b.MinIncrease {
+		if !spendcheck.ValidPeriod(p) {
+			return nil, ErrInvalidRequest("min_increase may only have the keys day, week and month.")
+		}
+		if !(v >= 0) || math.IsInf(v, 0) {
+			return nil, ErrInvalidRequest("min_increase values must be 0 or more.")
+		}
+		out[p] = v
+	}
+	return out, nil
 }
 
 func (b spendCheckBody) resolve() (float64, float64, []string, *APIError) {
@@ -150,10 +173,14 @@ func (d Deps) handleSpendCheck(w http.ResponseWriter, r *http.Request) *APIError
 		return aerr
 	}
 	var body spendCheckBody
-	if aerr := decodeJobsBody(w, r, &body, `Send {"threshold_pct": 20, "min_amount": 100, "periods": ["day", "week", "month"], "limits": true} (every field optional).`); aerr != nil {
+	if aerr := decodeJobsBody(w, r, &body, `Send {"threshold_pct": 20, "min_amount": 100, "min_increase": {"day": 100, "week": 200, "month": 300}, "periods": ["day", "week", "month"], "limits": true} (every field optional).`); aerr != nil {
 		return aerr
 	}
 	x, min, periods, aerr := body.resolve()
+	if aerr != nil {
+		return aerr
+	}
+	minInc, aerr := body.minIncrease()
 	if aerr != nil {
 		return aerr
 	}
@@ -164,7 +191,7 @@ func (d Deps) handleSpendCheck(w http.ResponseWriter, r *http.Request) *APIError
 	}
 	res, err := spendcheck.Run(r.Context(), d.Jobs.Fetcher, spendcheck.Request{
 		Now: d.now(), Settle: time.Duration(d.Config.SettleHours) * time.Hour, Periods: periods,
-		Projects: d.Config.Projects, ThresholdPct: x, MinAmount: min, Currency: d.Config.Currency,
+		Projects: d.Config.Projects, ThresholdPct: x, MinAmount: min, MinIncrease: minInc, Currency: d.Config.Currency,
 	})
 	if err != nil {
 		f := billing.Classify(err)
@@ -174,27 +201,23 @@ func (d Deps) handleSpendCheck(w http.ResponseWriter, r *http.Request) *APIError
 	if out == nil {
 		out = os.Stdout
 	}
-	if err := spendcheck.WriteLogLines(out, res.Findings); err != nil && d.Logger != nil {
-		d.Logger.ErrorContext(r.Context(), "jobs.spend_check.log", slog.String("error", err.Error()))
-	}
+	d.markSpendAlerts(r.Context(), res.Findings, d.now())
 	d.storeSpendCheck(r.Context(), res, caller)
 	resp := spendCheckResponse{Result: res, LimitWarnings: []limits.Warning{}}
 	if body.Limits == nil || *body.Limits {
 		resp.LimitWarnings, resp.LimitCheckError = d.limitWarnings(r.Context(), d.now())
-		var fresh []limits.Warning
-		for _, lw := range resp.LimitWarnings {
-			if lw.Alerted {
-				fresh = append(fresh, lw)
-			}
-		}
-		if err := limits.WriteWarningLines(out, fresh); err != nil && d.Logger != nil {
-			d.Logger.ErrorContext(r.Context(), "jobs.limit_check.log", slog.String("error", err.Error()))
-		}
+	}
+	resp.Alerts = append(spendcheck.AlertLines(res.Findings), limits.AlertLines(resp.LimitWarnings)...)
+	if resp.Alerts == nil {
+		resp.Alerts = []alertlog.Line{}
+	}
+	if err := alertlog.Write(out, resp.Alerts...); err != nil && d.Logger != nil {
+		d.Logger.ErrorContext(r.Context(), "jobs.spend_check.log", slog.String("error", err.Error()))
 	}
 	if d.Logger != nil {
 		d.Logger.InfoContext(r.Context(), "jobs.spend_check", slog.String("caller", caller),
 			slog.Int("findings", len(res.Findings)), slog.Int("checked", res.Checked),
-			slog.Int("limit_warnings", len(resp.LimitWarnings)))
+			slog.Int("limit_warnings", len(resp.LimitWarnings)), slog.Int("alerts", len(resp.Alerts)))
 	}
 	writeJSON(w, http.StatusOK, resp)
 	return nil
@@ -243,6 +266,37 @@ func (d Deps) limitWarnings(ctx context.Context, now time.Time) ([]limits.Warnin
 		}
 	}
 	return out, lim.FreeTierError
+}
+
+// markSpendAlerts sets Alerted on each finding not yet alerted for its window
+// (spendcheck.AlertKey: once per day, ISO week or month; new spend once per
+// month) and records it, so the daily run does not repeat yesterday's alert.
+// Without a store, or when the record cannot be read, every finding alerts:
+// a repeated alert is better than a missing one.
+func (d Deps) markSpendAlerts(ctx context.Context, fs []spendcheck.Finding, now time.Time) {
+	stored := map[string]string{}
+	if d.Store != nil {
+		got, err := store.GetSettingsWithPrefix(ctx, d.Store.DB, spendcheck.AlertedSettingPrefix)
+		if err == nil {
+			stored = got
+		} else if d.Logger != nil {
+			d.Logger.ErrorContext(ctx, "jobs.spend_check.alerted", slog.String("error", err.Error()))
+		}
+	}
+	update := map[string]string{}
+	for i := range fs {
+		k, v := spendcheck.AlertKey(fs[i])
+		if stored[k] == v || update[k] == v {
+			continue
+		}
+		fs[i].Alerted = true
+		update[k] = v
+	}
+	if d.Store != nil && len(update) > 0 {
+		if err := store.PutSettings(ctx, d.Store.DB, update, now); err != nil && d.Logger != nil {
+			d.Logger.ErrorContext(ctx, "jobs.spend_check.alerted", slog.String("error", err.Error()))
+		}
+	}
 }
 
 // storeSpendCheck keeps the run (and its breaches) for the Summary page. A
