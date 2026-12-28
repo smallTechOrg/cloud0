@@ -339,14 +339,14 @@ gcloud services enable billingbudgets.googleapis.com --project=<QUOTA_PROJECT>  
 
 ### Spend increase alerts (scheduled job)
 
-`POST /api/jobs/spend-check` compares settled spend with the previous period (day-on-day, week-on-week, month-to-date vs the same days of last month), per project and per service. For every increase above `threshold_pct` (default 20 %) and at least `min_amount`, it writes one WARNING log line with `jsonPayload.cloud0_event="spend_increase"`. Put a log-based alert on that to get notified. Each run is also stored, and the Summary page shows the latest run's breaches. It honours `CLOUD0_SETTLE_HOURS`, so only settled data is compared. The endpoint is not behind Zer0 sign-in: it accepts only a Google OIDC token whose audience is one of `CLOUD0_JOBS_AUDIENCE` (comma-separated) and whose email is listed in `CLOUD0_JOBS_INVOKERS`. Run it daily with Cloud Scheduler:
+`POST /api/jobs/spend-check` compares settled spend with the previous period (day-on-day, week-on-week, month-to-date vs the same days of last month), per project and per service. An increase counts when it is above `threshold_pct` (default 20 %), at least `min_amount`, and rises by at least `min_increase` for its period (e.g. `{"day":100,"week":200,"month":300}`). Each increase alerts once per window (day, ISO week, month), not on every run. The run writes at most one WARNING log line per kind of alert, with `jsonPayload.cloud0_event="cloud0_alert"` and `jsonPayload.kind` (`spend_day`, `spend_week`, `spend_month`, `spend_new`, `free_tier_near`, `free_tier_over`), listing everything new of that kind. Put one log-based alert per kind on that to get notified. Each run is also stored, and the Summary page shows the latest run's breaches. It honours `CLOUD0_SETTLE_HOURS`, so only settled data is compared. The endpoint is not behind Zer0 sign-in: it accepts only a Google OIDC token whose audience is one of `CLOUD0_JOBS_AUDIENCE` (comma-separated) and whose email is listed in `CLOUD0_JOBS_INVOKERS`. Run it daily with Cloud Scheduler:
 
 ```sh
 gcloud scheduler jobs create http cloud0-spend-check \
   --project=<PROJECT_ID> --location=<REGION> --schedule="0 6 * * *" --time-zone=Etc/UTC \
   --http-method=POST --uri="https://<CLOUD0_HOST>/api/jobs/spend-check" \
   --headers=Content-Type=application/json \
-  --message-body='{"threshold_pct":20,"min_amount":100,"periods":["day","week","month"]}' \
+  --message-body='{"threshold_pct":20,"min_amount":100,"min_increase":{"day":100,"week":200,"month":300},"periods":["day","week","month"]}' \
   --oidc-service-account-email=<SCHEDULER_SA>@<PROJECT_ID>.iam.gserviceaccount.com \
   --oidc-token-audience="https://<CLOUD0_HOST>/api/jobs/spend-check"
 ```

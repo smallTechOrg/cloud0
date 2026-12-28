@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smallTechOrg/cloud0/internal/alertlog"
 	"github.com/smallTechOrg/cloud0/internal/freetier"
 	"github.com/smallTechOrg/cloud0/internal/isoweek"
 	"github.com/smallTechOrg/cloud0/internal/limits"
@@ -167,7 +168,7 @@ func TestSpendCheck_LimitWarningsOncePerLevel(t *testing.T) {
 			if err := json.Unmarshal([]byte(l), &m); err != nil {
 				t.Fatalf("log line %q: %v", l, err)
 			}
-			if m["cloud0_event"] == limits.WarningEvent {
+			if m["cloud0_event"] == alertlog.Event && strings.HasPrefix(m["kind"].(string), "free_tier_") {
 				lines = append(lines, m)
 			}
 		}
@@ -178,7 +179,7 @@ func TestSpendCheck_LimitWarningsOncePerLevel(t *testing.T) {
 	if res.LimitCheckError != nil {
 		t.Errorf("limit_check_error = %q", *res.LimitCheckError)
 	}
-	// Uptime 107 % (over) and metric volume 130 of 150 MiB (87 %, near).
+	// Uptime 107 % (over) and metric volume 130 of 150 MiB (87 %, near): one line per level.
 	if len(res.LimitWarnings) != 2 || len(logged) != 2 {
 		t.Fatalf("warnings %+v lines %v", res.LimitWarnings, logged)
 	}
@@ -190,8 +191,12 @@ func TestSpendCheck_LimitWarningsOncePerLevel(t *testing.T) {
 	if mv := res.LimitWarnings[1]; !mv.Alerted || mv.Level != limits.LevelNear || !strings.HasPrefix(mv.Message, "Cloud Monitoring · Metric Volume: 87% of the 150 mebibyte free tier used in 2026-11") {
 		t.Errorf("metric volume warning = %+v", mv)
 	}
-	if logged[0]["limit_id"] != "sku/UP" || logged[0]["severity"] != "WARNING" || logged[0]["level"] != "over" {
-		t.Errorf("log line = %v", logged[0])
+	if logged[0]["kind"] != alertlog.KindFreeTierOver || logged[0]["severity"] != "WARNING" || logged[0]["count"] != 1.0 ||
+		logged[0]["message"] != w.Message || logged[1]["kind"] != alertlog.KindFreeTierNear {
+		t.Errorf("log lines = %v", logged)
+	}
+	if items, _ := logged[0]["items"].([]any); len(items) != 1 || items[0].(map[string]any)["limit_id"] != "sku/UP" {
+		t.Errorf("over items = %v", logged[0]["items"])
 	}
 
 	// Later the same month, same levels: listed, not logged again.
@@ -204,7 +209,7 @@ func TestSpendCheck_LimitWarningsOncePerLevel(t *testing.T) {
 	// Metric volume crosses 100 %: escalation is logged once more.
 	lines[1].Usage = 151
 	res, logged = run()
-	if len(logged) != 1 || logged[0]["limit_id"] != "sku/MV" || logged[0]["level"] != "over" {
+	if len(logged) != 1 || logged[0]["kind"] != alertlog.KindFreeTierOver || !strings.HasPrefix(logged[0]["message"].(string), "Cloud Monitoring · Metric Volume: free tier used up") {
 		t.Fatalf("escalation: lines %v", logged)
 	}
 

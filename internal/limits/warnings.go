@@ -1,16 +1,17 @@
 package limits
 
 import (
-	"encoding/json"
 	"fmt"
-	"io"
 	"math"
+	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/smallTechOrg/cloud0/internal/alertlog"
 )
 
-// WarningEvent is the cloud0_event value of every limit warning log line, so
-// a log-based alert can match jsonPayload.cloud0_event="limit_warning".
+// WarningEvent tags every warning (its cloud0_event field). Alerts are not
+// one log line per warning: see AlertLines.
 const WarningEvent = "limit_warning"
 
 // Warning is one allowance at or above the warn threshold (level near or
@@ -105,22 +106,49 @@ func Quantity(v float64) string {
 
 func round1(v float64) float64 { return math.Round(v*10) / 10 }
 
-type warningLine struct {
-	Severity string `json:"severity"`
-	Warning
-}
-
-// WriteWarningLines writes exactly one JSON line per warning, severity
-// WARNING (Cloud Logging parses stdout JSON into jsonPayload).
-func WriteWarningLines(w io.Writer, ws []Warning) error {
-	for _, x := range ws {
-		b, err := json.Marshal(warningLine{Severity: "WARNING", Warning: x})
-		if err != nil {
-			return err
+// AlertLines groups the alerted warnings into one alert line per level:
+// "used up" (over) first, highest billed cost first, then "at the warn
+// threshold" (near), highest projected share first.
+func AlertLines(ws []Warning) []alertlog.Line {
+	var out []alertlog.Line
+	for _, lv := range []struct{ level, kind string }{{LevelOver, alertlog.KindFreeTierOver}, {LevelNear, alertlog.KindFreeTierNear}} {
+		var sel []Warning
+		for _, w := range ws {
+			if w.Alerted && w.Level == lv.level {
+				sel = append(sel, w)
+			}
 		}
-		if _, err := w.Write(append(b, '\n')); err != nil {
-			return err
+		if len(sel) == 0 {
+			continue
 		}
+		billed := func(w Warning) float64 {
+			if w.BilledCost == nil {
+				return 0
+			}
+			return *w.BilledCost
+		}
+		sort.SliceStable(sel, func(i, j int) bool {
+			if lv.level == LevelOver && billed(sel[i]) != billed(sel[j]) {
+				return billed(sel[i]) > billed(sel[j])
+			}
+			return sel[i].Pct > sel[j].Pct
+		})
+		items := make([]alertlog.Item, len(sel))
+		for i, w := range sel {
+			short := fmt.Sprintf("%s · %s %.0f%% used, %.0f%% projected", w.Service, w.Label, w.UsedPct, w.Pct)
+			if lv.level == LevelOver {
+				short = fmt.Sprintf("%s · %s %.0f%% used", w.Service, w.Label, w.UsedPct)
+				if w.BilledCost != nil {
+					short += fmt.Sprintf(" (billed %s %s)", Quantity(*w.BilledCost), w.Currency)
+				}
+			}
+			items[i] = alertlog.Item{Short: short, Long: w.Message}
+		}
+		title := fmt.Sprintf("Free tier used up in %s", sel[0].Month)
+		if lv.level == LevelNear {
+			title = fmt.Sprintf("Free tier %.0f%% used in %s", sel[0].WarnPct, sel[0].Month)
+		}
+		out = append(out, alertlog.New(lv.kind, title, items, sel))
 	}
-	return nil
+	return out
 }

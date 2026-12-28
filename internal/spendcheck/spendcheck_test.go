@@ -1,9 +1,7 @@
 package spendcheck
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -202,26 +200,84 @@ func TestEvaluateTotalsAndServices(t *testing.T) {
 	}
 }
 
-func TestWriteLogLines(t *testing.T) {
+func TestMinIncrease(t *testing.T) {
+	costs := []DailyCost{
+		{Date: day("2026-11-28"), Project: "p", Service: "Cloud Run", Net: 100},
+		{Date: day("2026-11-29"), Project: "p", Service: "Cloud Run", Net: 131}, // +31 %, +31
+		{Date: day("2026-11-28"), Project: "p", Service: "Gemini API", Net: 300},
+		{Date: day("2026-11-29"), Project: "p", Service: "Gemini API", Net: 450},      // +50 %, +150
+		{Date: day("2026-11-29"), Project: "p", Service: "Cloud Monitoring", Net: 90}, // new, below the rise floor
+	}
+	ws := []PeriodWindows{{Period: PeriodDay, Current: Window{day("2026-11-29"), day("2026-11-30")}, Previous: Window{day("2026-11-28"), day("2026-11-29")}}}
+	f, _ := Evaluate(costs, ws, Options{ThresholdPct: 20, MinAmount: 50, MinIncrease: map[string]float64{PeriodDay: 100, PeriodMonth: 1000}, Currency: "INR"})
+	// Total 671 vs 400 (+271) and Gemini (+150) pass; Cloud Run (+31) and the new 90 do not.
+	if len(f) != 2 || f[0].Service != "" || f[1].Service != "Gemini API" {
+		t.Fatalf("findings = %+v", f)
+	}
+	if f, _ := Evaluate(costs, ws, Options{ThresholdPct: 20, MinAmount: 50, Currency: "INR"}); len(f) != 4 {
+		t.Errorf("without min_increase: %d findings, want 4", len(f))
+	}
+}
+
+func TestAlertKey(t *testing.T) {
+	month := Finding{Period: PeriodMonth, Project: "p", Service: "Secret Manager", WindowStart: "2026-12-01T00:00:00Z", WindowEnd: "2026-12-26T00:00:00Z"}
+	k, v := AlertKey(month)
+	if k != "alerted.spend.month|p|Secret Manager" || v != "2026-12-01" {
+		t.Errorf("month key = %q %q", k, v)
+	}
+	// The next day's run has the same window start, so the same key and value.
+	month.WindowEnd = "2026-12-27T00:00:00Z"
+	if k2, v2 := AlertKey(month); k2 != k || v2 != v {
+		t.Errorf("next day = %q %q", k2, v2)
+	}
+	week := Finding{Period: PeriodWeek, Project: "p", WindowStart: "2026-12-21T00:00:00Z", WindowEnd: "2026-12-28T00:00:00Z"}
+	if k, v := AlertKey(week); k != "alerted.spend.week|p|" || v != "2026-12-21" {
+		t.Errorf("week key = %q %q", k, v)
+	}
+	// New spend: one key per service and month whichever period found it.
+	newDay := Finding{New: true, Period: PeriodDay, Project: "p", Service: "Cloud Monitoring", WindowStart: "2026-12-21T00:00:00Z", WindowEnd: "2026-12-22T00:00:00Z"}
+	newMonth := Finding{New: true, Period: PeriodMonth, Project: "p", Service: "Cloud Monitoring", WindowStart: "2026-12-01T00:00:00Z", WindowEnd: "2026-12-22T00:00:00Z"}
+	kd, vd := AlertKey(newDay)
+	km, vm := AlertKey(newMonth)
+	if kd != "alerted.spend.new|p|Cloud Monitoring" || kd != km || vd != "2026-12" || vm != vd {
+		t.Errorf("new keys = %q %q / %q %q", kd, vd, km, vm)
+	}
+	// A week ending on the 1st belongs to the month of its last day.
+	newWeek := Finding{New: true, Period: PeriodWeek, Project: "p", Service: "X", WindowStart: "2026-11-23T00:00:00Z", WindowEnd: "2026-11-30T00:00:00Z"}
+	if _, v := AlertKey(newWeek); v != "2026-11" {
+		t.Errorf("new week month = %q", v)
+	}
+}
+
+func TestAlertLines(t *testing.T) {
 	f := []Finding{
-		{Message: "m1", Event: EventName, Period: "week", Project: "p", Service: "", Current: 10, Previous: 5, IncreasePct: 100, ThresholdPct: 20, Currency: "INR", WindowStart: "a", WindowEnd: "b"},
-		{Message: "m2", Event: EventName, Period: "day", Project: "p", Service: "Cloud Run", Current: 3, Previous: 2, IncreasePct: 50, ThresholdPct: 20, Currency: "INR", WindowStart: "c", WindowEnd: "d"},
+		{Message: "Spend on Cloud Monitoring in p started day-on-day: 1,153.06 INR vs none (2026-12-21 vs 2026-12-20)", New: true, Period: PeriodDay, Project: "p", Service: "Cloud Monitoring", Current: 1153.06, Currency: "INR", Alerted: true},
+		{Message: "Spend on Secret Manager in p rose 421.3% month-to-date…", Period: PeriodMonth, Project: "p", Service: "Secret Manager", Current: 575.29, Previous: 110.36, IncreasePct: 421.3, Currency: "INR", Alerted: true},
+		{Message: "Spend on Artifact Registry in p rose 274.6% month-to-date…", Period: PeriodMonth, Project: "p", Service: "Artifact Registry", Current: 427.35, Previous: 114.09, IncreasePct: 274.6, Currency: "INR", Alerted: true},
+		{Message: "Total spend in p rose 30.0% month-to-date…", Period: PeriodMonth, Project: "p", Current: 13000, Previous: 10000, IncreasePct: 30, Currency: "INR", Alerted: true},
+		{Message: "already alerted", Period: PeriodDay, Project: "p", Service: "Cloud Run", Current: 500, Previous: 100, IncreasePct: 400, Currency: "INR"},
 	}
-	var buf bytes.Buffer
-	if err := WriteLogLines(&buf, f); err != nil {
-		t.Fatal(err)
-	}
-	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
+	lines := AlertLines(f)
 	if len(lines) != 2 {
-		t.Fatalf("lines = %q", buf.String())
+		t.Fatalf("lines = %+v", lines)
 	}
-	want := `{"severity":"WARNING","message":"m1","cloud0_event":"spend_increase","period":"week","project":"p","service":"","current":10,"previous":5,"increase_pct":100,"threshold_pct":20,"currency":"INR","window_start":"a","window_end":"b"}`
-	if lines[0] != want {
-		t.Errorf("line = %s\nwant  %s", lines[0], want)
+	nw, mo := lines[0], lines[1]
+	if nw.Kind != "spend_new" || nw.Count != 1 || nw.Message != f[0].Message || nw.Details != "- "+f[0].Message || nw.Event != "cloud0_alert" {
+		t.Errorf("new line = %+v", nw)
 	}
-	var m map[string]any
-	if err := json.Unmarshal([]byte(lines[1]), &m); err != nil || m["service"] != "Cloud Run" || m["severity"] != "WARNING" {
-		t.Errorf("line 2 = %s (%v)", lines[1], err)
+	// Biggest rise in money first: the total (+3,000), Secret Manager (+464.93), Artifact Registry (+313.26).
+	want := "Spend up month-to-date (3): Total +30% (13,000.00 vs 10,000.00 INR); Secret Manager +421% (575.29 vs 110.36 INR); Artifact Registry +275% (427.35 vs 114.09 INR)"
+	if mo.Kind != "spend_month" || mo.Count != 3 || mo.Message != want {
+		t.Errorf("month message = %q\nwant %q", mo.Message, want)
+	}
+	if !strings.HasPrefix(mo.Details, "- Total spend") || strings.Count(mo.Details, "\n- ") != 2 {
+		t.Errorf("month details = %q", mo.Details)
+	}
+	if items, ok := mo.Items.([]Finding); !ok || len(items) != 3 || items[0].Service != "" {
+		t.Errorf("items = %#v", mo.Items)
+	}
+	if AlertLines(nil) != nil || AlertLines(f[4:]) != nil {
+		t.Error("no alerted findings must give no lines")
 	}
 }
 
@@ -263,7 +319,7 @@ func TestRunQueriesSpanOnce(t *testing.T) {
 
 func TestBuildQuery(t *testing.T) {
 	q := BuildQuery("p.d.t")
-	for _, s := range []string{"`p.d.t`", "DATE(_PARTITIONTIME) BETWEEN @part_start AND @part_end", "UNNEST(credits)", "project.id IN UNNEST(@projects)", "DATE(usage_start_time)"} {
+	for _, s := range []string{"`p.d.t`", "DATE(_PARTITIONTIME) BETWEEN @part_start AND @part_end", "UNNEST(credits)", "project.id IN UNNEST(@projects)", "DATE(usage_start_time)", "service.description != 'Invoice'"} {
 		if !strings.Contains(q, s) {
 			t.Errorf("query lacks %q", s)
 		}

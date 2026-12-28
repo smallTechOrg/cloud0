@@ -994,32 +994,38 @@ Scheduled job (Cloud Scheduler). **Not** under `/api/v1` and **not** behind Zer0
 
 Body (every field optional, ≤ 64 KiB, unknown keys rejected; empty body = defaults):
 ```json
-{"threshold_pct": 20, "min_amount": 100, "periods": ["day", "week", "month"], "limits": true}
+{"threshold_pct": 20, "min_amount": 100, "min_increase": {"day": 100, "week": 200, "month": 300}, "periods": ["day", "week", "month"], "limits": true}
 ```
-`threshold_pct` 0 < x ≤ 10000 (default 20); `min_amount` ≥ 0 in the billing currency (default 0); `periods` a non-empty subset of `day|week|month` (default all three); `limits` (default true) also runs the free-tier limit check below.
+`threshold_pct` 0 < x ≤ 10000 (default 20); `min_amount` ≥ 0 in the billing currency (default 0); `min_increase` the smallest rise (`current − previous`, billing currency, ≥ 0) that counts, per period, keys `day|week|month` (a missing key is 0; default none); `periods` a non-empty subset of `day|week|month` (default all three); `limits` (default true) also runs the free-tier limit check below.
 
 Windows (UTC, half-open, only settled data: usage before `settled_until` = start of the UTC day of `now − CLOUD0_SETTLE_HOURS`):
 - `day`: the last settled day vs the day before.
 - `week`: the last complete ISO week (Mon 00:00 → Mon 00:00) ending at or before `now − CLOUD0_SETTLE_HOURS` vs the ISO week before.
 - `month`: the settled days of that month so far vs the same number of days from the start of the previous month (clamped to its length). Skipped (`skipped_reason`) when no day of the month is settled yet.
 
-Net cost (cost + credits) from `CLOUD0_BILLING_EXPORT_TABLE`, bucketed by `usage_start_time`, projects in `CLOUD0_GCP_PROJECTS` only, one query per run. Compared per project total (`service: ""`) and per (project, `service.description`). A **breach** is `previous > 0 AND current > previous × (1 + threshold_pct/100) AND current ≥ min_amount`. **New spend** is also a finding (`"new": true`, `increase_pct: 0`, message "… started day-on-day: X vs none"): `|previous| < 0.005 AND current ≥ min_amount AND min_amount > 0` — e.g. a service leaving its free tier (₹0 → ₹1,153). With `min_amount` 0 new spend is never reported. Each breach is written as ONE JSON line to stdout (Cloud Logging entry, severity WARNING; alert on `jsonPayload.cloud0_event="spend_increase"`):
+Net cost (cost + credits) from `CLOUD0_BILLING_EXPORT_TABLE`, bucketed by `usage_start_time`, projects in `CLOUD0_GCP_PROJECTS` only, one query per run. The `Invoice` service (the month's tax and rounding, booked on the 1st for the whole previous month) is left out. Compared per project total (`service: ""`) and per (project, `service.description`). A **breach** is `previous > 0 AND current > previous × (1 + threshold_pct/100) AND current ≥ min_amount AND current − previous ≥ min_increase[period]`. **New spend** is also a finding (`"new": true`, `increase_pct: 0`, message "… started day-on-day: X vs none"): `|previous| < 0.005 AND current ≥ min_amount AND min_amount > 0 AND current ≥ min_increase[period]` — e.g. a service leaving its free tier (₹0 → ₹1,153). With `min_amount` 0 new spend is never reported.
+
+**Alerting: once per window, one line per kind.** A finding is alerted (`"alerted": true`) only the first time it is found in its window: a day-on-day rise once per day, a week-on-week rise once per ISO week and a month-to-date rise once per month, per (project, service); new spend once per (project, service) per month, whichever period found it (setting `alerted.spend.<period|new>|<project>|<service>` = window start date, or the month for new spend). Without a store every finding alerts. The alerted findings and the alerted free-tier warnings (below) are written to stdout as **at most one JSON line per kind** — `spend_new`, `spend_day`, `spend_week`, `spend_month`, `free_tier_over`, `free_tier_near` — severity WARNING, `cloud0_event="cloud0_alert"`; alert on `jsonPayload.kind`. One line per kind because a log-based alerting policy opens at most 2 incidents a minute (and 20 a day): one line per finding lost 12 of 14 free-tier alerts on 2026-12-23. `message` (≤ 240 bytes, the email subject after "[cloud0] ") is the finding's own sentence when there is one, else `"<title> (n): <short>; <short>; +k more"`, biggest rise in money (or billed cost) first; `details` (≤ 1000 bytes) is one `- <sentence>` bullet per item, then `- and k more …`; `items` has every finding or warning with all its numbers:
 ```json
-{"severity": "WARNING", "message": "Spend on Cloud Run in proj-a rose 35.3% day-on-day: 1,234.00 INR vs 912.00 INR (2026-11-28 vs 2026-11-27)", "cloud0_event": "spend_increase", "period": "day", "project": "proj-a", "service": "Cloud Run", "current": 1234, "previous": 912, "increase_pct": 35.3, "threshold_pct": 20, "currency": "INR", "window_start": "2026-11-28T00:00:00Z", "window_end": "2026-11-29T00:00:00Z"}
+{"severity": "WARNING", "cloud0_event": "cloud0_alert", "kind": "spend_month", "count": 2,
+ "message": "Spend up month-to-date (2): Secret Manager +421% (575.29 vs 110.36 INR); Artifact Registry +275% (427.35 vs 114.09 INR)",
+ "details": "- Spend on Secret Manager in proj-a rose 421.3% month-to-date vs the same days of last month: 575.29 INR vs 110.36 INR (2026-12-01..2026-12-24 vs 2026-11-01..2026-11-24)\n- Spend on Artifact Registry …",
+ "items": [{"message": "…", "cloud0_event": "spend_increase", "period": "month", "project": "proj-a", "service": "Secret Manager", "current": 575.29, "previous": 110.36, "increase_pct": 421.3, "threshold_pct": 20, "currency": "INR", "window_start": "2026-12-01T00:00:00Z", "window_end": "2026-12-25T00:00:00Z", "alerted": true}, {"…": "…"}]}
 ```
 200:
 ```json
-{"generated_at": "2026-11-30T10:00:00Z", "settled_until": "2026-11-28T00:00:00Z", "threshold_pct": 20, "min_amount": 100, "currency": "INR",
+{"generated_at": "2026-11-30T10:00:00Z", "settled_until": "2026-11-28T00:00:00Z", "threshold_pct": 20, "min_amount": 100, "min_increase": {"day": 100}, "currency": "INR",
  "periods": [{"period": "day", "current": {"start": "2026-11-27T00:00:00Z", "end": "2026-11-28T00:00:00Z"}, "previous": {"start": "2026-11-26T00:00:00Z", "end": "2026-11-27T00:00:00Z"}},
              {"period": "month", "current": {"…": "…"}, "previous": {"…": "…"}, "skipped_reason": "no settled day in 2026-12 yet"}],
- "findings": [{"message": "…", "cloud0_event": "spend_increase", "period": "day", "project": "proj-a", "service": "", "current": 1650, "previous": 1100, "increase_pct": 50, "threshold_pct": 20, "currency": "INR", "window_start": "…", "window_end": "…"}],
- "checked": 14}
+ "findings": [{"message": "…", "cloud0_event": "spend_increase", "period": "day", "project": "proj-a", "service": "", "current": 1650, "previous": 1100, "increase_pct": 50, "threshold_pct": 20, "currency": "INR", "window_start": "…", "window_end": "…", "alerted": true}],
+ "checked": 14, "limit_warnings": [], "limit_check_error": null,
+ "alerts": [{"severity": "WARNING", "cloud0_event": "cloud0_alert", "kind": "spend_day", "count": 1, "message": "…", "details": "- …", "items": ["…"]}]}
 ```
 `findings` sorted new spend first, then by `increase_pct` desc (`[]` when none); `checked` = comparisons made (pairs with previous spend > 0, plus new spend).
 
-**Free-tier limit check** (unless `"limits": false`): evaluates `GET /limits` for the current week (seeded + discovered rows) and returns every row at `near`/`over` in `limit_warnings`; `limit_check_error` (string or `null`) says why rows are missing (it never fails the job). Each allowance is **logged once per level per month** — first `near`, then `over` (setting `alerted.limit.<id>` = `<month>:<level>`; `alerted: true` marks the ones logged by this run) — as one JSON line, severity WARNING, `cloud0_event="limit_warning"`:
+**Free-tier limit check** (unless `"limits": false`): evaluates `GET /limits` for the current week (seeded + discovered rows) and returns every row at `near`/`over` in `limit_warnings`; `limit_check_error` (string or `null`) says why rows are missing (it never fails the job). Each allowance is **alerted once per level per month** — first `near`, then `over` (setting `alerted.limit.<id>` = `<month>:<level>`; `alerted: true` marks the ones alerted by this run) — in the run's `free_tier_over` / `free_tier_near` alert line (above). A warning, as listed in `limit_warnings` and in the line's `items`:
 ```json
-{"severity": "WARNING", "message": "Cloud Monitoring · Monitoring Uptime Checks: free tier used up in 2026-12 — 1,071,060 of 1,000,000 count (107%); usage beyond it is billed; projected 1,509,221 by month end; billed so far 1,507.48 INR",
+{"message": "Cloud Monitoring · Monitoring Uptime Checks: free tier used up in 2026-12 — 1,071,060 of 1,000,000 count (107%); usage beyond it is billed; projected 1,509,221 by month end; billed so far 1,507.48 INR",
  "cloud0_event": "limit_warning", "limit_id": "sku/CA14-D3DE-E67F", "service": "Cloud Monitoring", "label": "Monitoring Uptime Checks", "unit": "count", "month": "2026-12", "level": "over",
  "used": 1071060, "projected": 1509221, "allowance": 1000000, "used_pct": 107.1, "pct": 150.9, "warn_pct": 80, "source": "catalog", "billed_cost": 1507.48, "currency": "INR", "alerted": true}
 ```

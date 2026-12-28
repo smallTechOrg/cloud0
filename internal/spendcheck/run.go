@@ -26,19 +26,21 @@ type Request struct {
 	Projects     []string
 	ThresholdPct float64
 	MinAmount    float64
+	MinIncrease  map[string]float64
 	Currency     string
 }
 
 // Result is the response of POST /api/jobs/spend-check.
 type Result struct {
-	GeneratedAt  time.Time       `json:"generated_at"`
-	SettledUntil time.Time       `json:"settled_until"`
-	ThresholdPct float64         `json:"threshold_pct"`
-	MinAmount    float64         `json:"min_amount"`
-	Currency     string          `json:"currency"`
-	Periods      []PeriodWindows `json:"periods"`
-	Findings     []Finding       `json:"findings"`
-	Checked      int             `json:"checked"`
+	GeneratedAt  time.Time          `json:"generated_at"`
+	SettledUntil time.Time          `json:"settled_until"`
+	ThresholdPct float64            `json:"threshold_pct"`
+	MinAmount    float64            `json:"min_amount"`
+	MinIncrease  map[string]float64 `json:"min_increase,omitempty"`
+	Currency     string             `json:"currency"`
+	Periods      []PeriodWindows    `json:"periods"`
+	Findings     []Finding          `json:"findings"`
+	Checked      int                `json:"checked"`
 }
 
 // Run computes the windows, reads the costs once for their span and evaluates.
@@ -46,7 +48,7 @@ func Run(ctx context.Context, f Fetcher, req Request) (Result, error) {
 	windows := Windows(req.Now, req.Settle, req.Periods)
 	res := Result{
 		GeneratedAt: req.Now.UTC().Truncate(time.Second), SettledUntil: SettledUntil(req.Now, req.Settle),
-		ThresholdPct: req.ThresholdPct, MinAmount: req.MinAmount, Currency: req.Currency,
+		ThresholdPct: req.ThresholdPct, MinAmount: req.MinAmount, MinIncrease: req.MinIncrease, Currency: req.Currency,
 		Periods: windows, Findings: []Finding{},
 	}
 	span := Span(windows)
@@ -57,12 +59,18 @@ func Run(ctx context.Context, f Fetcher, req Request) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	res.Findings, res.Checked = Evaluate(costs, windows, Options{ThresholdPct: req.ThresholdPct, MinAmount: req.MinAmount, Currency: req.Currency})
+	res.Findings, res.Checked = Evaluate(costs, windows, Options{ThresholdPct: req.ThresholdPct, MinAmount: req.MinAmount, MinIncrease: req.MinIncrease, Currency: req.Currency})
 	return res, nil
 }
 
 // QueryTimeout bounds the BigQuery job.
 const QueryTimeout = 120 * time.Second
+
+// ExcludedService is left out of the spend check: the billing export's
+// "Invoice" service is the month's tax (and rounding), booked on the 1st for
+// the whole previous month. It is not usage, follows the other services, and
+// would alert as new spend on the 1st of every month.
+const ExcludedService = "Invoice"
 
 // BuildQuery is the daily net cost per (day, project, service), bucketed by
 // usage_start_time (UTC) like every other cloud0 query, with the
@@ -79,6 +87,7 @@ func BuildQuery(table string) string {
 		"  AND usage_start_time >= @usage_start\n" +
 		"  AND usage_start_time <  @usage_end\n" +
 		"  AND project.id IN UNNEST(@projects)\n" +
+		"  AND service.description != '" + ExcludedService + "'\n" +
 		"GROUP BY 1, 2, 3"
 }
 

@@ -22,8 +22,8 @@ Compares the week's (and month-to-date) usage against configurable free-tier all
 
 ## Discovered free tiers and alerts
 - Besides the seeded allowances, every billing SKU used in the month whose Cloud Billing catalog price starts with a free tier gets a read-only row (allowance = start of the first paid tier; usage = the whole billing account's month to date from the billing export). Nothing has to be listed by hand for new services.
-- The daily `POST /api/jobs/spend-check` run also logs `cloud0_event="limit_warning"` once per allowance per level per month (near, then over); infra alerts on it (separate policies for near and over).
-- The spend check reports spend that starts from nothing (`new: true`) when it reaches `min_amount`, so a service leaving its free tier alerts even without a percentage basis.
+- The daily `POST /api/jobs/spend-check` run also alerts once per allowance per level per month (near, then over), in one `cloud0_event="cloud0_alert"` line per level (`kind` `free_tier_near` / `free_tier_over`) that lists every allowance newly at that level; infra alerts on each kind (separate policies for near and over).
+- The spend check reports spend that starts from nothing (`new: true`) when it reaches `min_amount`, so a service leaving its free tier alerts even without a percentage basis. It alerts once per service per month, not on every daily run.
 
 ## Business Rules
 - Monthly allowances are compared with month-to-date usage (calendar month, UTC) projected linearly to month end; weekly figures are shown alongside.
